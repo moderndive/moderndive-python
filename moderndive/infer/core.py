@@ -234,17 +234,113 @@ class Specification:
     def hypothesise(self, null: str, *, mu=None, med=None, p=None, sigma=None):
         return self.hypothesize(null, mu=mu, med=med, p=p, sigma=sigma)
 
-    def fit(self) -> FitResult:
-        """Fit the observed model, as R infer's ``fit()`` does (see :func:`_fit_model`)."""
-        return FitResult(data=_fit_model(self, self.data))
+    def fit(self, family=None, *, weights=None, offset=None, **kwargs) -> FitResult:
+        """Fit the observed model, as R infer's ``fit()`` does (see :func:`_fit_model`).
+
+        ``family``, ``weights``, and ``offset`` match the arguments that R infer
+        passes on to ``glm()``; other keyword arguments go to the statsmodels
+        ``.fit()`` call (for example ``maxiter``).
+        """
+        data = _attach_fit_columns(self, self.data, weights, offset)
+        return FitResult(data=_fit_model(self, data, family=family, fit_kwargs=kwargs))
 
 
-def _fit_model(spec: Specification, data: pl.DataFrame) -> pl.DataFrame:
+# Hidden columns that carry `weights` and `offset` through resampling, so that
+# each value stays with its row (R infer does not move them; see the docs).
+_WEIGHTS_COL = "__moderndive_weights__"
+_OFFSET_COL = "__moderndive_offset__"
+
+_FAMILY_NAMES = (
+    "gaussian",
+    "binomial",
+    "quasibinomial",
+    "poisson",
+    "quasipoisson",
+    "Gamma",
+    "inverse.gaussian",
+)
+
+
+def _resolve_family(family):
+    """A statsmodels family for ``family``: R's name (a string) or a family object.
+
+    The quasi families give the same estimates as their base families, and
+    ``fit()`` reports only estimates, so they map to the base family.
+    """
+    import statsmodels.api as sm
+
+    if family is None or isinstance(family, sm.families.Family):
+        return family
+    if isinstance(family, str):
+        fams = sm.families
+        mapping = {
+            "gaussian": fams.Gaussian,
+            "binomial": fams.Binomial,
+            "quasibinomial": fams.Binomial,
+            "poisson": fams.Poisson,
+            "quasipoisson": fams.Poisson,
+            "gamma": fams.Gamma,
+            "inverse.gaussian": fams.InverseGaussian,
+            "inverse_gaussian": fams.InverseGaussian,
+        }
+        maker = mapping.get(family.lower())
+        if maker is not None:
+            return maker()
+    names = ", ".join(repr(n) for n in _FAMILY_NAMES)
+    raise ValueError(
+        f"family must be one of {names}, or a statsmodels family such as "
+        f"sm.families.Binomial(link=sm.families.links.Probit()); got {family!r}."
+    )
+
+
+def _fit_column(spec: Specification, data: pl.DataFrame, value, arg: str) -> np.ndarray:
+    """The ``weights`` or ``offset`` values: a column name or one value per row."""
+    if isinstance(value, str):
+        if value not in data.columns:
+            raise ValueError(f"{arg}={value!r} is not a column of the data.")
+        series = data[value]
+        if not series.dtype.is_numeric():
+            raise ValueError(f"{arg}={value!r} must be a numeric column.")
+        values = series.cast(pl.Float64).to_numpy()
+    else:
+        values = np.asarray(value, dtype=float).ravel()
+        if values.shape[0] != data.height:
+            raise ValueError(
+                f"{arg} has {values.shape[0]} values, but the data has {data.height} rows."
+            )
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{arg} must not contain missing or infinite values.")
+    if arg == "weights" and np.any(values < 0):
+        raise ValueError("weights must not be negative.")
+    return values
+
+
+def _attach_fit_columns(spec: Specification, data: pl.DataFrame, weights, offset) -> pl.DataFrame:
+    """``data`` with hidden ``weights``/``offset`` columns, so resampling moves them."""
+    extra = []
+    if weights is not None:
+        extra.append(pl.Series(_WEIGHTS_COL, _fit_column(spec, data, weights, "weights")))
+    if offset is not None:
+        extra.append(pl.Series(_OFFSET_COL, _fit_column(spec, data, offset, "offset")))
+    return data.with_columns(extra) if extra else data
+
+
+def _fit_model(
+    spec: Specification,
+    data: pl.DataFrame,
+    *,
+    family=None,
+    fit_kwargs: dict | None = None,
+) -> pl.DataFrame:
     """One model fit, as R infer's ``fit()`` makes it (``term``, ``estimate``).
 
-    A numeric response gets a linear model. A two-level categorical response
-    gets logistic regression; as in R, the ``success`` level (if given) becomes
-    the reference level, so the model gives the log odds of the other level.
+    With no ``family``, a numeric response gets a linear model and a two-level
+    categorical response gets logistic regression, as in R. As in R, the
+    ``success`` level (if given) becomes the reference level, so the model gives
+    the log odds of the other level. A ``family`` replaces that default, as
+    ``fit(family = ...)`` does in R; a categorical response needs a binomial
+    family. ``weights`` (R's prior weights, statsmodels' ``var_weights``) and
+    ``offset`` come in the hidden columns of :func:`_attach_fit_columns`.
     Terms follow R's order and R's raw names (``collegedegree``, ``intercept``).
     """
     import statsmodels.api as sm
@@ -252,11 +348,18 @@ def _fit_model(spec: Specification, data: pl.DataFrame) -> pl.DataFrame:
 
     from ..modeling import _clean_term, _r_column_order
 
+    fit_kwargs = fit_kwargs or {}
+    fam = _resolve_family(family)
     response = spec.response
     frame = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    weights = frame[_WEIGHTS_COL].to_numpy() if _WEIGHTS_COL in frame.columns else None
+    offset = frame[_OFFSET_COL].to_numpy() if _OFFSET_COL in frame.columns else None
     series = frame[response]
     if series.dtype.is_numeric():
-        model = smf.ols(spec._full_formula(), data=frame.to_pandas()).fit()
+        plain = fam is None and weights is None and offset is None and not fit_kwargs
+        if plain:
+            model = smf.ols(spec._full_formula(), data=frame.to_pandas()).fit()
+        fam = fam or sm.families.Gaussian()
     else:
         levels = _levels(series)
         if len(levels) > 2:
@@ -264,13 +367,26 @@ def _fit_model(spec: Specification, data: pl.DataFrame) -> pl.DataFrame:
                 "infer does not support fitting models for categorical response variables "
                 "with more than two levels."
             )
+        if fam is not None and not isinstance(fam, sm.families.Binomial):
+            raise ValueError(
+                f"A categorical response ({response!r}) needs family='binomial'; "
+                f"got a {type(fam).__name__} family. For a count or a measurement, "
+                "use a numeric response."
+            )
         if spec.success is not None:
             levels = [spec.success] + [lv for lv in levels if lv != spec.success]
         coded = (series != levels[0]).cast(pl.Int64)
         frame = frame.with_columns(coded.alias(response))
+        fam = fam or sm.families.Binomial()
+        plain = False
+    if not plain:
         model = smf.glm(
-            spec._full_formula(), data=frame.to_pandas(), family=sm.families.Binomial()
-        ).fit()
+            spec._full_formula(),
+            data=frame.to_pandas(),
+            family=fam,
+            var_weights=weights,
+            offset=offset,
+        ).fit(**fit_kwargs)
     terms = [_clean_term(t, delim="") for t in model.params.index]
     estimates = model.params.to_numpy()
     order = _r_column_order(model)
@@ -318,9 +434,9 @@ class Hypothesis:
 
         return _assume(self, distribution, df=df)
 
-    def fit(self) -> FitResult:
+    def fit(self, family=None, *, weights=None, offset=None, **kwargs) -> FitResult:
         """The observed fit (R allows ``hypothesize() |> fit()``; the null is not used)."""
-        return self.spec.fit()
+        return self.spec.fit(family, weights=weights, offset=offset, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -446,14 +562,38 @@ class GeneratedReplicates:
         return Distribution(data=df, stat=label, null=self.null, type=self.type, theory=theory)
 
     # --- multiple regression ---------------------------------------------
-    def fit(self) -> FitResult:
+    def fit(
+        self,
+        family=None,
+        *,
+        weights=None,
+        offset=None,
+        permutation: str = "response",
+        **kwargs,
+    ) -> FitResult:
         """Fit the model on each replicate, returning per-term estimates (long form).
 
         Each fit is made as :meth:`Specification.fit` makes it (linear, or
-        logistic for a two-level response), with R's term names and order.
+        logistic for a two-level response, unless ``family`` says otherwise),
+        with R's term names and order. ``weights`` and ``offset`` move with
+        their rows when the rows are resampled.
+
+        ``permutation`` applies to ``type="permute"`` only:
+
+        - ``"response"`` (the default, as in R infer) shuffles the response, or
+          the variable named in ``generate(variables=...)``.
+        - ``"freedman-lane"`` (not in R infer) tests each term with the other
+          terms held in the model: it fits the model without that term, shuffles
+          that model's residuals, adds them back to its fitted values, and fits
+          the full model again (Freedman and Lane, 1983). Linear models only.
+          The intercept rows use the response permutation.
         """
+        if permutation not in ("response", "freedman-lane"):
+            raise ValueError("permutation must be 'response' or 'freedman-lane'.")
         spec = self.spec
-        base = spec.data
+        if permutation == "freedman-lane":
+            return _freedman_lane(self, family, weights, offset, kwargs)
+        base = _attach_fit_columns(spec, spec.data, weights, offset)
         frames = []
         for i, plan in enumerate(self.plans, start=1):
             if self.type == "bootstrap":
@@ -465,12 +605,94 @@ class GeneratedReplicates:
             else:
                 raise ValueError("fit() supports type='bootstrap' or 'permute'")
             frames.append(
-                _fit_model(spec, rep_data).with_columns(
+                _fit_model(spec, rep_data, family=family, fit_kwargs=kwargs).with_columns(
                     pl.lit(i, dtype=pl.Int64).alias("replicate")
                 )
             )
         df = pl.concat(frames).select("replicate", "term", "estimate")
         return FitResult(data=df, null=self.null, type=self.type)
+
+
+def _freedman_lane(gen: GeneratedReplicates, family, weights, offset, kwargs) -> FitResult:
+    """The Freedman–Lane permutation distribution of each coefficient.
+
+    For each term T of the linear model ``y ~ X``: fit the reduced model
+    without T's columns, keep its fitted values ``f`` and residuals ``r``, and
+    for each permutation ``p`` (the same plans that ``generate()`` drew) fit the
+    full model to ``f + r[p]``. Only T's coefficients are kept from that fit.
+    The intercept, which has no reduced model to test against, uses ``y[p]``,
+    the response permutation. The full-model fits share one pseudo-inverse.
+    """
+    import statsmodels.api as sm
+    import statsmodels.formula.api as smf
+
+    from ..modeling import _clean_term, _r_column_order
+
+    spec = gen.spec
+    if gen.type != "permute" or gen.null == "paired independence":
+        raise ValueError(
+            "permutation='freedman-lane' needs hypothesize(null='independence') and "
+            "generate(type='permute')."
+        )
+    if gen.variables not in (None, spec.response):
+        raise ValueError(
+            "permutation='freedman-lane' shuffles residuals, not a column; "
+            "leave out generate(variables=...)."
+        )
+    fam = _resolve_family(family)
+    gaussian = fam is None or (
+        isinstance(fam, sm.families.Gaussian) and isinstance(fam.link, sm.families.links.Identity)
+    )
+    if not spec.data[spec.response].dtype.is_numeric() or not gaussian:
+        raise ValueError(
+            "permutation='freedman-lane' works for linear models only: a numeric "
+            "response and the default (gaussian) family."
+        )
+    if weights is not None or offset is not None or kwargs:
+        raise ValueError(
+            "permutation='freedman-lane' does not take weights, offset, or other fitting arguments."
+        )
+
+    model = smf.ols(spec._full_formula(), data=spec.data.to_pandas()).fit()
+    X = np.asarray(model.model.exog, dtype=float)
+    y = np.asarray(model.model.endog, dtype=float)
+    if X.shape[0] != spec.data.height:
+        raise ValueError(
+            "permutation='freedman-lane' needs complete rows; drop the rows with "
+            "missing values before specify()."
+        )
+    perms = np.column_stack(gen.plans)  # n x reps: row positions of each replicate
+    pinv_x = np.linalg.pinv(X)
+    estimates = np.empty((len(gen.plans), X.shape[1]))
+    all_cols = np.arange(X.shape[1])
+    for name, sl in model.model.data.design_info.term_name_slices.items():
+        if name == "Intercept":
+            y_star = y[perms]
+        else:
+            keep = np.setdiff1d(all_cols, all_cols[sl])
+            if keep.size:
+                x_red = X[:, keep]
+                fitted = x_red @ np.linalg.lstsq(x_red, y, rcond=None)[0]
+            else:  # no intercept and one term: the reduced model predicts 0
+                fitted = np.zeros_like(y)
+            resid = y - fitted
+            y_star = fitted[:, None] + resid[perms]
+        estimates[:, sl] = (pinv_x[sl] @ y_star).T
+
+    terms = [_clean_term(t, delim="") for t in model.params.index]
+    order = _r_column_order(model)
+    if order is not None:
+        terms = [terms[i] for i in order]
+        estimates = estimates[:, order]
+    reps, p = estimates.shape
+    df = pl.DataFrame(
+        {
+            "replicate": np.repeat(np.arange(1, reps + 1, dtype=np.int64), p),
+            "term": terms * reps,
+            "estimate": estimates.ravel(),
+        }
+    )
+    return FitResult(data=df, null=gen.null, type=gen.type)
 
 
 def _generate(

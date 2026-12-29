@@ -10,6 +10,27 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+### Added
+
+- **`fit(family=..., weights=..., offset=..., **kwargs)`** on `specify()`,
+  `hypothesize()`, and `generate()` results. These are the arguments that R
+  `infer`'s `fit()` passes on to `glm()`: `family` takes R's family names
+  (`"poisson"`, `"Gamma"`, `"quasibinomial"`, ...) or a statsmodels family (for
+  a probit or log link), and other keyword arguments go to statsmodels'
+  `.fit()`. Checked against R for 13 cases (`fit_args` in
+  `tools/parity_reference.R`). `weights` and `offset` take a column name or one
+  value per row, and they move with their rows on resampled data (R `infer`
+  keeps them in the original row order).
+- **`fit(permutation="freedman-lane")`** on a permutation null: tests each term
+  of a linear model with the other terms held in the model (Freedman and Lane,
+  1983). Not in R `infer`; the default, `"response"`, stays R's method.
+- **New guide, "Beyond R infer"**: the new arguments, the Freedman–Lane test, and
+  pointers to statsmodels, SciPy, and scikit-learn for models that `fit()` does
+  not cover.
+
+No existing result changes: `fit()` with no arguments makes the same OLS or
+logistic fit as before.
+
 ## 0.4.0 (2026-12-29)
 
 Plots now match R `infer` and R `moderndive`. Checked against R output saved in

@@ -47,6 +47,17 @@ and discoverable.
   categorical response, as R `infer` does. As in R, the logistic model gives the
   log odds of the level that is *not* `success`, and terms carry R's names
   (`collegedegree`, `age:collegedegree`) in R's order.
+- **`fit(family=, weights=, offset=)`** are the arguments that R `infer` passes
+  on to `glm()`, with the same results (`tests/test_fit_extensions.py`). Two
+  differences: `weights` and `offset` can be a column name, and on resampled
+  data they move with their rows. R `infer` evaluates them before `glm()` sees
+  them, so in R they must be vectors, and on bootstrap replicates R uses them
+  in the original row order. Other keyword arguments go to statsmodels'
+  `.fit()`, so R's `control = glm.control(...)` becomes `maxiter=` or `tol=`.
+- **`fit(permutation="freedman-lane")`** is not in R `infer`: a permutation
+  test of each term with the other terms held in the model. The default,
+  `"response"`, shuffles the response, as R does. See
+  [Beyond R infer](guides/beyond-infer.md).
 
 ## `prop_test` (mirrors R's `prop.test`, not a plain z-test)
 

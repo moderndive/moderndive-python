@@ -131,6 +131,31 @@ out$fit <- list(
   logistic_default = tbl(gss |> specify(college ~ age + hours) |> fit())
 )
 
+# --- fit(...): arguments that R infer passes on to glm() ------------------------
+# `family` replaces the default that infer picks from the response type. R infer
+# evaluates `weights` and `offset` before glm() sees them, so they must be
+# vectors here (a bare column name gives "object not found").
+gss01 <- gss |> mutate(degree01 = as.numeric(college == "degree"))
+out$fit_args <- list(
+  poisson = tbl(gss |> specify(hours ~ age + college) |> fit(family = poisson)),
+  quasipoisson = tbl(gss |> specify(hompop ~ age + sex) |> fit(family = quasipoisson)),
+  gamma = tbl(gss |> specify(age ~ hours) |> fit(family = Gamma)),
+  # R's default stopping rule ends this fit early (hours: 8.2526e-06); a tight
+  # epsilon reaches the maximum that statsmodels finds (8.2689e-06).
+  gamma_log = tbl(gss |> specify(age ~ hours + sex) |>
+    fit(family = Gamma(link = "log"), control = glm.control(epsilon = 1e-14, maxit = 200))),
+  inverse_gaussian = tbl(gss |> specify(age ~ hours) |> fit(family = inverse.gaussian)),
+  gaussian_explicit = tbl(gss |> specify(hours ~ age + college) |> fit(family = gaussian)),
+  binomial_numeric = tbl(gss01 |> specify(degree01 ~ age + hours) |> fit(family = binomial)),
+  quasibinomial = tbl(gss |> specify(college ~ age, success = "degree") |> fit(family = quasibinomial)),
+  probit = tbl(gss |> specify(college ~ age + hours, success = "degree") |>
+    fit(family = binomial(link = "probit"))),
+  weighted_linear = tbl(gss |> specify(hours ~ age + college) |> fit(weights = gss$weight)),
+  weighted_logistic = tbl(quiet(gss |> specify(college ~ age + hours) |> fit(weights = gss$weight))),
+  poisson_offset = tbl(gss |> specify(hompop ~ sex) |> fit(family = poisson, offset = log(gss$age))),
+  linear_offset = tbl(gss |> specify(hours ~ age) |> fit(offset = gss$weight))
+)
+
 # fit() intervals and p-values from a fixed null/bootstrap distribution
 fit_fixed <- read.csv(file.path(fx, "fixed_fit.csv"))
 obs_fit <- gss |> specify(hours ~ age + college) |> fit()

@@ -121,6 +121,7 @@ guides/regression
 guides/theory-based
 guides/plotting
 guides/infer-examples
+guides/beyond-infer
 guides/messages
 ```
 

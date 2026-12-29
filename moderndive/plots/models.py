@@ -13,6 +13,7 @@ The non-plotly backend is plotnine. All functions accept polars or pandas frames
 from __future__ import annotations
 
 import re
+import warnings
 
 import polars as pl
 
@@ -29,12 +30,6 @@ _PALETTE = [
     "#FF6692",
     "#B6E880",
 ]
-_FIT_COLOR = "#d62728"
-
-
-def _to_pandas(data, columns):
-    df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
-    return df.select(columns).drop_nulls().to_pandas()
 
 
 def _resolve_engine(engine: str) -> str:
@@ -43,133 +38,322 @@ def _resolve_engine(engine: str) -> str:
     return engine
 
 
-def _parallel_slopes_fit(pdf, response: str, explanatory: str, by: str):
-    """Fit ``response ~ explanatory + C(by)``; return (intercepts, slope, levels).
+# ggplot2 geom_smooth() defaults, which R moderndive's model geoms use.
+_BAND_FILL = "#999999"  # "grey60"
+_BAND_ALPHA = 0.4
+_SMOOTH_COLOR = "#3366FF"
+_SMOOTH_MM = 1.0  # line width in millimeters (plotnine)
+_SMOOTH_PX = _SMOOTH_MM * 72.27 / 25.4  # the same width in CSS pixels (plotly)
 
-    ``intercepts`` maps each level of ``by`` to its line intercept (common slope,
-    differing intercepts — the definition of a parallel-slopes model).
+
+def _levels(df_column) -> list[str]:
+    """Level order of a grouping column: R factor order (enum order, else sorted)."""
+    dtype = df_column.dtype
+    if isinstance(dtype, pl.Enum):
+        return [str(v) for v in dtype.categories.to_list() if v in set(df_column.cast(pl.String))]
+    return sorted(df_column.cast(pl.String).unique().to_list())
+
+
+def _prepare(data, columns, categorical):
+    df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    df = df.select(columns).drop_nulls()
+    levels = _levels(df[categorical])
+    pdf = df.to_pandas()
+    pdf[categorical] = pdf[categorical].astype(str)
+    return pdf, levels
+
+
+def _parallel_slopes_bands(
+    pdf, response, explanatory, by, levels, *, level=0.95, n=100, fullrange=False
+):
+    """Fitted lines and confidence bands of ``response ~ explanatory + by``.
+
+    A port of R moderndive's ``StatParallelSlopes``: one model with a common
+    slope and one intercept per level of ``by``; each group's line runs over that
+    group's own x range (or the whole x range with ``fullrange=True``) at ``n``
+    points, with a ``level`` confidence band for the mean response.
     """
+    import numpy as np
+    import pandas as pd
     import statsmodels.formula.api as smf
 
-    pdf = pdf.copy()
-    pdf[by] = pdf[by].astype(str)
-    model = smf.ols(f"{response} ~ {explanatory} + C({by})", data=pdf).fit()
-    params = model.params
-    slope = float(params[explanatory])
-    base = float(params["Intercept"])
-    levels = sorted(pdf[by].unique())
-    intercepts = {}
+    if len(levels) < 2:
+        warnings.warn(
+            "`geom_parallel_slopes()` didn't receive a grouping variable with more than one "
+            "unique value. Make sure you supply one. Basic model is fitted.",
+            UserWarning,
+            stacklevel=3,
+        )
+        formula = f"Q('{response}') ~ Q('{explanatory}')"
+    else:
+        formula = f"Q('{response}') ~ Q('{explanatory}') + C(Q('{by}'))"
+    model = smf.ols(formula, data=pdf).fit()
+    frames = []
     for lvl in levels:
-        key = f"C({by})[T.{lvl}]"
-        intercepts[lvl] = base + (float(params[key]) if key in params.index else 0.0)
-    return intercepts, slope, levels
+        group = pdf[pdf[by] == lvl]
+        source = pdf if fullrange else group
+        lo, hi = float(source[explanatory].min()), float(source[explanatory].max())
+        new = pd.DataFrame({explanatory: np.linspace(lo, hi, n), by: lvl})
+        pred = model.get_prediction(new).summary_frame(alpha=1 - level)
+        frames.append(
+            pd.DataFrame(
+                {
+                    explanatory: new[explanatory].to_numpy(),
+                    response: pred["mean"].to_numpy(),
+                    "md_ymin": pred["mean_ci_lower"].to_numpy(),
+                    "md_ymax": pred["mean_ci_upper"].to_numpy(),
+                    by: lvl,
+                }
+            )
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+def _band_trace(go, x, lower, upper):
+    """A filled band between two curves (plotly)."""
+    import numpy as np
+
+    return go.Scatter(
+        x=np.concatenate([x, x[::-1]]),
+        y=np.concatenate([upper, lower[::-1]]),
+        fill="toself",
+        fillcolor=f"rgba(153, 153, 153, {_BAND_ALPHA})",
+        line={"width": 0},
+        hoverinfo="skip",
+        showlegend=False,
+    )
 
 
 def gg_parallel_slopes(
-    data, response: str, explanatory: str, by: str, *, alpha: float = 1.0, engine: str = "plotly"
+    data,
+    response: str,
+    explanatory: str,
+    by: str,
+    *,
+    alpha: float = 1.0,
+    se: bool = False,
+    level: float = 0.95,
+    engine: str = "plotly",
 ):
     """Scatterplot with a parallel-slopes regression model overlaid.
 
-    Fits ``response ~ explanatory + C(by)`` (one common slope, a separate intercept
-    per level of ``by``) and draws one fitted line per group over the data.
+    Fits ``response ~ explanatory + by`` (one common slope, a separate intercept
+    per level of ``by``) and draws one fitted line per group over that group's
+    range of ``explanatory``, as R ``moderndive::gg_parallel_slopes()`` does.
     ``alpha`` sets the point transparency (0–1), useful when points overlap.
+    ``se=True`` adds a ``level`` confidence band around each line, as R's
+    ``geom_parallel_slopes()`` draws by default.
     """
     engine = _resolve_engine(engine)
-    pdf = _to_pandas(data, [response, explanatory, by])
-    pdf[by] = pdf[by].astype(str)
-    intercepts, slope, levels = _parallel_slopes_fit(pdf, response, explanatory, by)
-    xmin, xmax = float(pdf[explanatory].min()), float(pdf[explanatory].max())
+    pdf, levels = _prepare(data, [response, explanatory, by], by)
+    bands = _parallel_slopes_bands(pdf, response, explanatory, by, levels, level=level)
 
     if engine == "plotly":
         import plotly.express as px
+        import plotly.graph_objects as go
 
-        fig = px.scatter(pdf, x=explanatory, y=response, color=by, opacity=alpha)
+        fig = px.scatter(
+            pdf,
+            x=explanatory,
+            y=response,
+            color=by,
+            opacity=alpha,
+            category_orders={by: levels},
+            color_discrete_sequence=_PALETTE,
+        )
         for i, lvl in enumerate(levels):
-            b = intercepts[lvl]
+            part = bands[bands[by] == lvl]
+            x = part[explanatory].to_numpy()
+            if se:
+                fig.add_trace(
+                    _band_trace(go, x, part["md_ymin"].to_numpy(), part["md_ymax"].to_numpy())
+                )
             fig.add_scatter(
-                x=[xmin, xmax],
-                y=[b + slope * xmin, b + slope * xmax],
+                x=x,
+                y=part[response].to_numpy(),
                 mode="lines",
-                line={"color": _PALETTE[i % len(_PALETTE)]},
+                line={"color": _PALETTE[i % len(_PALETTE)], "width": _SMOOTH_PX},
                 name=f"{lvl} fit",
                 showlegend=False,
             )
         fig.update_layout(template="plotly_white")
         return fig
 
-    from plotnine import aes, geom_point, ggplot, labs, theme_light
+    from plotnine import aes, geom_point, ggplot, theme_light
 
     return (
         ggplot(pdf, aes(x=explanatory, y=response, color=by))
         + geom_point(alpha=alpha)
-        + geom_parallel_slopes(pdf, response, explanatory, by)
-        + labs(x=explanatory, y=response, title="Parallel slopes model")
+        + geom_parallel_slopes(pdf, response, explanatory, by, se=se, level=level)
         + theme_light()
     )
 
 
-def geom_parallel_slopes(data, response: str, explanatory: str, by: str, color: str | None = None):
+def geom_parallel_slopes(
+    data,
+    response: str,
+    explanatory: str,
+    by: str,
+    color: str | None = None,
+    *,
+    se: bool = True,
+    level: float = 0.95,
+    n: int = 100,
+    fullrange: bool = False,
+):
     """plotnine layer(s) drawing the parallel-slopes fitted lines.
 
-    Add to a ``ggplot`` with ``+`` (plotnine-only; for a plotly version call
-    :func:`gg_parallel_slopes` with ``engine="plotly"``).
+    Mirrors R ``moderndive::geom_parallel_slopes()``: one line per level of
+    ``by`` over that group's x range (``fullrange=True`` for the whole range),
+    evaluated at ``n`` points, with a ``level`` confidence band (``se=True``, the
+    default, in R's gray). Add to a ``ggplot`` with ``+`` (plotnine-only; for a
+    plotly version call :func:`gg_parallel_slopes` with ``engine="plotly"``).
     """
-    import pandas as pd
-    from plotnine import aes, geom_line
+    from plotnine import aes, geom_line, geom_ribbon
 
-    pdf = _to_pandas(data, [response, explanatory, by])
-    pdf[by] = pdf[by].astype(str)
-    intercepts, slope, levels = _parallel_slopes_fit(pdf, response, explanatory, by)
-    xmin, xmax = float(pdf[explanatory].min()), float(pdf[explanatory].max())
-
-    rows = []
-    for lvl in levels:
-        b = intercepts[lvl]
-        rows.append({explanatory: xmin, response: b + slope * xmin, by: lvl})
-        rows.append({explanatory: xmax, response: b + slope * xmax, by: lvl})
-    line_df = pd.DataFrame(rows)
-
+    pdf, levels = _prepare(data, [response, explanatory, by], by)
+    bands = _parallel_slopes_bands(
+        pdf, response, explanatory, by, levels, level=level, n=n, fullrange=fullrange
+    )
+    layers = []
+    if se:
+        layers.append(
+            geom_ribbon(
+                aes(x=explanatory, ymin="md_ymin", ymax="md_ymax", group=by),
+                data=bands,
+                fill=_BAND_FILL,
+                alpha=_BAND_ALPHA,
+                inherit_aes=False,
+            )
+        )
     if color is None:
-        return [geom_line(aes(x=explanatory, y=response, color=by), data=line_df)]
-    return [geom_line(aes(x=explanatory, y=response, group=by), data=line_df, color=color)]
+        layers.append(
+            geom_line(aes(x=explanatory, y=response, color=by), data=bands, size=_SMOOTH_MM)
+        )
+    else:
+        layers.append(
+            geom_line(
+                aes(x=explanatory, y=response, group=by), data=bands, color=color, size=_SMOOTH_MM
+            )
+        )
+    return layers
 
 
-def gg_categorical_model(data, response: str, explanatory: str, *, engine: str = "plotly"):
+def _categorical_bands(pdf, response, explanatory, levels, level):
+    """Each level's fitted mean and ``level`` confidence interval from
+    ``response ~ explanatory`` (a port of R moderndive's ``StatCategoricalModel``)."""
+    import pandas as pd
+    import statsmodels.formula.api as smf
+
+    model = smf.ols(f"Q('{response}') ~ C(Q('{explanatory}'))", data=pdf).fit()
+    pred = model.get_prediction(pd.DataFrame({explanatory: levels})).summary_frame(alpha=1 - level)
+    return pd.DataFrame(
+        {
+            "md_pos": range(1, len(levels) + 1),
+            "md_y": pred["mean"].to_numpy(),
+            "md_ymin": pred["mean_ci_lower"].to_numpy(),
+            "md_ymax": pred["mean_ci_upper"].to_numpy(),
+            "md_dashed": [i > 0 for i in range(len(levels))],
+        }
+    )
+
+
+def gg_categorical_model(
+    data,
+    response: str,
+    explanatory: str,
+    *,
+    se: bool = True,
+    level: float = 0.95,
+    engine: str = "plotly",
+):
     """Regression with one categorical predictor (~ ``geom_categorical_model``).
 
-    Fits ``response ~ C(explanatory)``; each category's fitted value is its group
-    mean, drawn as a horizontal marker over the (jittered) data points.
+    Fits ``response ~ explanatory``; each category's fitted value is its group
+    mean. As in R ``moderndive::geom_categorical_model()``, the plot shows the
+    data points and, over each category, a horizontal line at the fitted mean
+    with a ``level`` confidence band (``se=True``). The first category's line
+    is solid and the others are dashed, which marks the baseline level.
     """
     engine = _resolve_engine(engine)
-    pdf = _to_pandas(data, [response, explanatory])
-    pdf[explanatory] = pdf[explanatory].astype(str)
-    means = pdf.groupby(explanatory)[response].mean()
-    levels = sorted(pdf[explanatory].unique())
+    pdf, levels = _prepare(data, [response, explanatory], explanatory)
+    fit = _categorical_bands(pdf, response, explanatory, levels, level)
 
     if engine == "plotly":
         import plotly.express as px
 
-        fig = px.strip(pdf, x=explanatory, y=response, category_orders={explanatory: levels})
-        fig.add_scatter(
-            x=levels,
-            y=[float(means[lvl]) for lvl in levels],
-            mode="markers",
-            marker={"symbol": "line-ew", "size": 28, "line": {"color": _FIT_COLOR, "width": 3}},
-            name="fitted mean",
-            showlegend=False,
+        fig = px.scatter(
+            pdf,
+            x=explanatory,
+            y=response,
+            category_orders={explanatory: levels},
+            color_discrete_sequence=["black"],
         )
+        for i, row in enumerate(fit.itertuples()):
+            if se:
+                fig.add_shape(
+                    type="rect",
+                    x0=i - 0.5,
+                    x1=i + 0.5,
+                    y0=row.md_ymin,
+                    y1=row.md_ymax,
+                    fillcolor=_BAND_FILL,
+                    opacity=_BAND_ALPHA,
+                    line_width=0,
+                )
+            fig.add_shape(
+                type="line",
+                x0=i - 0.5,
+                x1=i + 0.5,
+                y0=row.md_y,
+                y1=row.md_y,
+                line={
+                    "color": _SMOOTH_COLOR,
+                    "width": _SMOOTH_PX,
+                    "dash": "dash" if row.md_dashed else "solid",
+                },
+            )
         fig.update_layout(template="plotly_white")
         return fig
 
-    import pandas as pd
-    from plotnine import aes, geom_point, ggplot, labs, theme_light
+    from plotnine import (
+        aes,
+        geom_point,
+        geom_rect,
+        geom_segment,
+        ggplot,
+        scale_linetype_identity,
+        scale_x_continuous,
+        theme_light,
+    )
 
-    mean_df = pd.DataFrame({explanatory: levels, response: [float(means[lvl]) for lvl in levels]})
+    pdf["md_pos"] = pdf[explanatory].map({lvl: i + 1 for i, lvl in enumerate(levels)})
+    fit["md_linetype"] = ["dashed" if d else "solid" for d in fit["md_dashed"]]
+    gg = ggplot(pdf, aes(x="md_pos", y=response)) + geom_point()
+    if se:
+        gg += geom_rect(
+            aes(xmin="md_pos - 0.5", xmax="md_pos + 0.5", ymin="md_ymin", ymax="md_ymax"),
+            data=fit,
+            fill=_BAND_FILL,
+            alpha=_BAND_ALPHA,
+            inherit_aes=False,
+        )
     return (
-        ggplot(pdf, aes(x=explanatory, y=response))
-        + geom_point(position="jitter", alpha=0.5)
-        + geom_point(data=mean_df, color=_FIT_COLOR, shape="_", size=8)
-        + labs(x=explanatory, y=response, title="Categorical model")
+        gg
+        + geom_segment(
+            aes(
+                x="md_pos - 0.5", xend="md_pos + 0.5", y="md_y", yend="md_y", linetype="md_linetype"
+            ),
+            data=fit,
+            color=_SMOOTH_COLOR,
+            size=_SMOOTH_MM,
+            inherit_aes=False,
+        )
+        + scale_linetype_identity()
+        # A discrete axis in ggplot2 adds 0.6 of a category on each side.
+        + scale_x_continuous(
+            name=explanatory, breaks=list(range(1, len(levels) + 1)), labels=levels, expand=(0, 0.6)
+        )
         + theme_light()
     )
 

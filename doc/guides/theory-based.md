@@ -71,22 +71,27 @@ Supported distributions: `"t"`, `"z"`, `"F"` (pass `df=(df1, df2)`), and
 ## Overlaying theory on a simulation
 
 `visualize(..., method=...)` can show the simulation histogram, the theoretical
-curve, or both:
+curve, or both. As in R `infer`, the curve comes from the variables: a t
+distribution (Welch's degrees of freedom for two groups), z, F for several
+groups, or chi-square. `method="both"` needs a standardized statistic (`"t"`,
+`"z"`, `"F"`, or `"Chisq"`), and both methods warn that infer does not check
+the conditions for you:
 
 ```{code-cell} python
 from moderndive import visualize
 
-boot = (
-    age.specify(response="age")
-    .generate(reps=1000, type="bootstrap", seed=1)
-    .calculate(stat="mean")
+null_t = (
+    movies.specify(formula="rating ~ genre")
+    .hypothesize(null="independence")
+    .generate(reps=1000, type="permute", seed=1)
+    .calculate(stat="t", order=("Action", "Romance"))
 )
 
-visualize(boot, method="both")          # histogram + normal-approximation curve
+visualize(null_t, method="both")         # density histogram + t curve
 ```
 
 ```{code-cell} python
-visualize(boot, method="theoretical")   # just the curve
+visualize(null_t, method="theoretical")  # just the t curve
 ```
 
 ## Population standard deviation

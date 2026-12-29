@@ -246,7 +246,10 @@ class GeneratedReplicates:
             }
         )
         label = stat if isinstance(stat, str) else "stat"
-        return Distribution(data=df, stat=label, null=self.null, type=self.type)
+        from .theoretical import theory_of
+
+        theory = theory_of(spec.data, spec.response, spec.explanatory)
+        return Distribution(data=df, stat=label, null=self.null, type=self.type, theory=theory)
 
     # --- multiple regression ---------------------------------------------
     def fit(self) -> FitResult:
@@ -389,6 +392,10 @@ class Distribution:
     stat: str
     null: str | None = None
     type: str = "bootstrap"
+    # The theory-based distribution R infer pairs with the specification, as
+    # (name, df, df2); see moderndive.infer.theoretical.theory_of(). Used by
+    # visualize(method="theoretical" | "both").
+    theory: tuple | None = None
 
     @property
     def stats(self) -> np.ndarray:

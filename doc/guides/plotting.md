@@ -86,14 +86,36 @@ null = (
 visualize(null) + shade_p_value(obs_stat=obs, direction="right")
 ```
 
-## Simulation vs. theory overlays
+As in R `infer`, the shaded area follows the bars from the observed statistic
+outward, and a two-sided test also shades the other tail, starting at the null
+value at the opposite percentile of the simulated statistics:
 
 ```{code-cell} python
-visualize(boot, method="theoretical")   # normal-approximation curve
+visualize(null) + shade_p_value(obs_stat=obs, direction="two-sided")
+```
+
+## Simulation vs. theory overlays
+
+`method="theoretical"` draws only the theory curve and `method="both"` draws it
+over a density histogram. The curve is the one R `infer` pairs with the
+variables: here a numeric response and a two-group explanatory variable, so a
+t distribution with Welch's degrees of freedom. `"both"` needs a standardized
+statistic (`"t"`, `"z"`, `"F"`, or `"Chisq"`), and both methods warn that the
+conditions are not checked for you, as R does.
+
+```{code-cell} python
+evals = md.load_evals()
+null_t = (
+    evals.specify(formula="score ~ gender")
+    .hypothesize(null="independence")
+    .generate(reps=1000, type="permute", seed=1)
+    .calculate(stat="t", order=("male", "female"))
+)
+visualize(null_t, method="both")        # density histogram + t curve
 ```
 
 ```{code-cell} python
-visualize(boot, method="both")          # histogram + curve overlaid
+visualize(null_t, method="theoretical")  # just the t curve
 ```
 
 ## Faceted regression-coefficient plots
@@ -117,8 +139,8 @@ visualize_fit(boot_fit) + shade_confidence_interval(boot_fit.get_confidence_inte
 ```{code-cell} python
 from moderndive import gg_parallel_slopes
 
-evals = md.load_evals()
-gg_parallel_slopes(evals, response="score", explanatory="age", by="gender")
+# se=True adds the confidence band R's geom_parallel_slopes() draws by default
+gg_parallel_slopes(evals, response="score", explanatory="age", by="gender", se=True)
 ```
 
 ```{code-cell} python

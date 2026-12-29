@@ -223,14 +223,20 @@ def test_sigma_z_requires_mu():
 
 
 def test_visualize_method_both_uses_density_overlay():
-    boot = (
-        specify(md.load_age_at_marriage(), response="age")
-        .generate(reps=200, type="bootstrap", seed=1)
-        .calculate(stat="mean")
+    import warnings
+
+    null = (
+        specify(md.load_evals(), formula="score ~ gender")
+        .hypothesize(null="independence")
+        .generate(reps=200, type="permute", seed=1)
+        .calculate(stat="t", order=("male", "female"))
     )
-    # plotly "both": histogram trace + overlay scatter (the normal curve)
-    fig = md.visualize(boot, engine="plotly", method="both").figure
-    assert any(t.type == "scatter" for t in fig.data)
+    # plotly "both": density bars + the t curve R infer draws (Welch df)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fig = md.visualize(null, engine="plotly", method="both").figure
+    assert fig.layout.yaxis.title.text == "density"
+    assert any(t.type == "scatter" and t.name == "theory curve" for t in fig.data)
 
 
 # ============================ WS5: datasets ==============================

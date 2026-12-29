@@ -66,9 +66,40 @@ and discoverable.
 - **plotly is the default engine** (the book is moving to interactive plots);
   pass `engine="plotnine"` anywhere for grammar-of-graphics output. R returns
   ggplot2 objects.
-- `visualize`'s default `bins` is 20 (R's is 15).
-- Two-sided p-value shading mirrors the observed statistic about 0, matching
-  `infer`'s `shade_p_value`.
+- `visualize`'s default `bins` is 20 (R's is 15). With the same `bins`, the bars
+  are R's: the bin edges port ggplot2's `stat_bin()`, so the smallest and largest
+  statistics sit in the middle of the outer bins, and a statistic with fewer than
+  10 distinct values gets a bar chart, as R draws with `geom_bar()`.
+- The shading ports R `infer`'s geometry. `shade_p_value()` fills the area under
+  the bars (or the theory curve) from the observed statistic outward, in R's
+  `"pink"` with a `"red2"` line. A two-sided test also shades the other tail,
+  from the null value at the opposite percentile of the simulated statistics
+  (infer's `mirror_obs_stat()`); for a theory curve that point is minus the
+  statistic. `shade_confidence_interval()` draws a `"turquoise"` band with
+  `"mediumaquamarine"` lines. `fill=None` gives lines only for an interval;
+  for a p-value it is an error, as in R.
+- `method="theoretical"` and `"both"` draw the theory curve R pairs with the
+  variables (`infer`'s `set_params()`): one-sample t, z, chi-square goodness of
+  fit, two-sample t with Welch's degrees of freedom, ANOVA F, or chi-square
+  independence. `"both"` needs a standardized statistic, and both warn that
+  conditions are not checked, as in R. One difference: for a numeric
+  explanatory variable R draws an empty plot titled "Theoretical NA Null
+  Distribution"; this package raises an error that says so.
+- Titles, axis labels, and the panel order of a fit plot (terms sorted, stacked
+  in one column) follow R. `visualize()` of a fit distribution draws the panels,
+  as in R.
+- `gg_parallel_slopes()` and `geom_parallel_slopes()` draw each group's line
+  over that group's x range and can draw R's gray confidence band (`se=`,
+  `level=`; on by default for `geom_parallel_slopes()`, as in R).
+  `gg_categorical_model()` draws R's `geom_categorical_model()`: a line at each
+  group's fitted mean, solid for the baseline and dashed for the others, with a
+  confidence band.
+- `tests/test_viz_r_parity.py` checks the bars, tail areas, theory curves,
+  titles, and bands against R output saved by `tools/viz_reference.R`.
+- Not ported: R redraws a rescaled theory curve when a standard-error interval
+  from `assume()` output is shaded; this package has no intervals for `assume()`.
+- Themes stay engine defaults (`plotly_white`, plotnine's `theme_light`), not
+  R's gray `theme_grey()`.
 
 ## Reproducibility
 

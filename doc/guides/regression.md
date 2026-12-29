@@ -160,15 +160,21 @@ The same plot via the plotnine engine:
 gg_parallel_slopes(evals, response="score", explanatory="age", by="gender", engine="plotnine")
 ```
 
+Each line spans its own group's ages, and `se=True` adds the 95% confidence band
+that R's `geom_parallel_slopes()` draws by default (`level=` sets another level).
+
 A regression with a single **categorical** predictor (`geom_categorical_model()`
-is an alias of `gg_categorical_model()`):
+is an alias of `gg_categorical_model()`). As in R, a line marks each group's
+fitted mean with a confidence band; the baseline group's line is solid and the
+others are dashed:
 
 ```{code-cell} python
 gg_categorical_model(evals, response="score", explanatory="rank")
 ```
 
 For the plotnine engine you can also drop the parallel-slopes lines onto your own
-`ggplot` with `geom_parallel_slopes()`.
+`ggplot` with `geom_parallel_slopes()`, which draws the band unless you pass
+`se=False`, as in R.
 
 ## Inference for regression coefficients
 

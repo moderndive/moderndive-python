@@ -222,12 +222,21 @@ def test_shade_fill_both_engines(engine):
 @pytest.mark.parametrize("engine", ["plotly", "plotnine"])
 @pytest.mark.parametrize("method", ["theoretical", "both"])
 def test_dens_color_both_engines(engine, method):
-    boot = (
-        md.load_age_at_marriage()
-        .specify(response="age")
-        .generate(reps=200, type="bootstrap", seed=1)
-        .calculate(stat="mean")
+    import warnings
+
+    null = (
+        md.load_evals()
+        .specify(formula="score ~ gender")
+        .hypothesize(null="independence")
+        .generate(reps=200, type="permute", seed=1)
+        .calculate(stat="t", order=("male", "female"))
     )
-    p = visualize(boot, engine=engine, method=method, dens_color="green")
-    cls = go.Figure if engine == "plotly" else ggplot
-    assert isinstance(p.figure, cls)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        p = visualize(null, engine=engine, method=method, dens_color="green")
+    if engine == "plotly":
+        assert isinstance(p.figure, go.Figure)
+        assert [t.line.color for t in p.figure.data if t.name == "theory curve"] == ["green"]
+    else:
+        assert isinstance(p.figure, ggplot)
+        assert any(layer.geom.aes_params.get("color") == "green" for layer in p.figure.layers)

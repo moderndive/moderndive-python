@@ -10,6 +10,62 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+Plots now match R `infer` and R `moderndive`. Checked against R output saved in
+`tests/fixtures/viz/` by `tools/viz_reference.R`; see
+`tests/test_viz_r_parity.py`.
+
+### ⚠️ Breaking changes
+
+- **Two-sided p-value shading used the wrong mirror point.** It mirrored the
+  observed statistic about 0. For a null distribution not centered at 0 (one
+  mean or proportion, or a regression intercept) this put the second line and
+  shaded region far from the distribution, and could shade a whole facet. The
+  second region now starts at the null value at the opposite percentile of the
+  simulated statistics, as R infer's `mirror_obs_stat()` does. No dashed line
+  marks it: R draws only the observed statistic. There is no way to restore the
+  old picture, which was wrong.
+- **`visualize(method="theoretical" | "both")` drew a normal curve fitted to the
+  simulated statistics.** It now draws the curve R infer uses: t (Welch's
+  degrees of freedom for two groups), z, F, or chi-square, from the variables.
+  `"both"` raises an error unless the statistic is `"t"`, `"z"`, `"F"`, or
+  `"Chisq"`, and both methods warn that conditions are not checked, as in R.
+  To overlay a normal curve on another statistic, draw it yourself.
+- **Shading looks like R's.** The p-value area follows the bars (or curve) from
+  the statistic outward, in pink at 60% opacity with a red2 line, in place of a
+  band of full height. A tail with no bars has no area. Interval bands are
+  turquoise with mediumaquamarine lines. Pass `color=`/`fill=` for other colors.
+- **Bars are R's bars.** Bin edges follow ggplot2's `stat_bin()` (in place of
+  plotly's own binning), the fill is R's grey35, and a statistic with fewer
+  than 10 distinct values gets a bar chart. The plotly engine now draws a `Bar`
+  trace, not a `Histogram` trace.
+- **Titles, labels, and fit panels follow R.** The x label is `"stat"` (or
+  `"t stat"`, ...), fit plots are titled "...Distributions", and their panels are
+  stacked in one column in term order (sorted).
+- **`gg_categorical_model()` draws R's model:** points without jitter, a line at
+  each group's fitted mean (solid for the baseline, dashed for the others), and
+  a confidence band (`se=False` to drop it). `gg_parallel_slopes()` draws each
+  line over its own group's x range; the plotnine versions drop their titles.
+- `shade_p_value()` checks its arguments as R does: `fill=None` is an error, an
+  unknown `direction` warns and draws only the line.
+
+### Added
+
+- `geom_parallel_slopes(se=, level=, n=, fullrange=)` and
+  `gg_parallel_slopes(se=, level=)`: R's confidence band (on by default for
+  `geom_parallel_slopes()`, as in R). `gg_categorical_model(se=, level=)`.
+- `shade_p_value(obs_stat=None)` and `shade_confidence_interval(None)` leave the
+  plot unchanged; `direction=None` draws only the line; `"two.sided"` is accepted.
+- A scalar `obs_stat` or interval shades every panel of a fit plot, and
+  `visualize()` of a fit distribution draws one panel per term.
+- `Distribution.theory`: the theory-based distribution R infer pairs with the
+  specification, and `moderndive.infer.theoretical.theory_of()`.
+
+### Fixed
+
+- `gg_parallel_slopes(engine="plotly")` could give a group's points and line
+  different colors: the points took colors in data order, the lines in sorted
+  order. Both now use the level order.
+
 ## 0.3.1 (2026-12-29)
 
 ### Fixed

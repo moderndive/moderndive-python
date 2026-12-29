@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import warnings
+
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")
 
@@ -18,6 +21,7 @@ from moderndive import (
     specify,
     visualize,
 )
+from moderndive._messaging import ModernDiveMessage
 from moderndive.infer.viz import InferPlot, ShadeSpec, visualize_fit
 
 
@@ -70,11 +74,52 @@ def test_visualize_plotnine_engine_returns_ggplot():
     assert isinstance(p.gg, ggplot)
 
 
+def _t_null():
+    evals = md.load_evals()
+    return (
+        specify(evals, formula="score ~ gender")
+        .hypothesize(null="independence")
+        .generate(reps=200, type="permute", seed=3)
+        .calculate(stat="t", order=("male", "female"))
+    )
+
+
 @pytest.mark.parametrize("engine", ["plotly", "plotnine"])
 @pytest.mark.parametrize("method", ["simulation", "theoretical", "both"])
 def test_visualize_all_methods_both_engines(engine, method):
-    p = visualize(_boot(), engine=engine, method=method)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        p = visualize(_t_null(), engine=engine, method=method)
     assert isinstance(p, InferPlot)
+
+
+def test_method_both_needs_a_standardized_statistic():
+    # R infer stops: a mean and a t curve are on different scales
+    with pytest.warns(UserWarning, match="conditions"):
+        with pytest.raises(ValueError, match="standardized"):
+            visualize(_boot(), method="both")
+
+
+def test_method_theoretical_with_a_mean_warns_and_draws_the_t_curve():
+    with pytest.warns(ModernDiveMessage, match="assume"):
+        with pytest.warns(UserWarning, match="different scales"):
+            p = visualize(_boot(), method="theoretical")
+    assert p.figure.layout.title.text == "Theoretical t Bootstrap Distribution"
+    assert p.figure.layout.xaxis.title.text == "t stat"
+
+
+def test_theory_methods_need_a_theory_distribution():
+    sar = md.load_saratoga_houses()
+    slopes = (
+        specify(sar, formula="price ~ living_area")
+        .hypothesize(null="independence")
+        .generate(reps=50, type="permute", seed=1)
+        .calculate(stat="slope")
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="no theory-based distribution"):
+            visualize(slopes, method="theoretical")
 
 
 @pytest.mark.parametrize("engine", ["plotly", "plotnine"])
@@ -223,29 +268,36 @@ def test_plotly_save_image_calls_write_image(monkeypatch, tmp_path):
     assert captured["path"].endswith("fig.png")
 
 
-def test_shade_p_value_invalid_direction_raises():
+def test_shade_p_value_invalid_direction_warns_and_draws_only_the_line():
+    # R infer warns about an unknown direction and still draws the line.
     boot = _boot()
-    with pytest.raises(ValueError):
-        visualize(boot, engine="plotly") + shade_p_value(obs_stat=1.0, direction="sideways")
+    base = visualize(boot, engine="plotly")
+    with pytest.warns(UserWarning, match="`direction` should be one of"):
+        p = base + shade_p_value(obs_stat=3.6, direction="sideways")
+    assert len(p.figure.data) == len(base.figure.data)  # no tail area
+    assert [s.x0 for s in p.figure.layout.shapes] == [3.6]
 
 
-def test_apply_shade_on_empty_plotly_figure():
-    # a figure with no x-bearing traces exercises the data-range fallback
-    empty = InferPlot(go.Figure(), "plotly")
-    shaded = empty + shade_confidence_interval((1.0, 2.0))
-    assert isinstance(shaded.figure, go.Figure)
+def test_shading_needs_a_visualize_plot():
+    with pytest.raises(TypeError, match="visualize"):
+        InferPlot(go.Figure(), "plotly") + shade_confidence_interval((1.0, 2.0))
 
 
 # ---- per-facet shading for faceted regression-fit plots (both engines) ----
+
+
+def _tail_traces(fig):
+    return [t for t in fig.data if t.name == "p-value area"]
 
 
 @pytest.mark.parametrize("direction", ["right", "left", "two-sided"])
 def test_fit_per_facet_pvalue_plotly(direction):
     obs, _dist, null, _ci = _fit_obs_null_ci()
     p = visualize_fit(null, engine="plotly") + shade_p_value(obs_stat=obs, direction=direction)
-    assert p.terms == ["intercept", "living_area", "bedrooms"]
-    # one shaded region per term (plus vlines); shapes scale with the 3 facets
-    assert len(p.figure.layout.shapes) >= 3 * 3 if direction == "two-sided" else 3 * 2
+    # R orders the panels by term name
+    assert p.terms == ["bedrooms", "intercept", "living_area"]
+    # one line per term; the tail areas are traces under the bars' outline
+    assert len(p.figure.layout.shapes) == 3
 
 
 def test_fit_per_facet_ci_plotly():
@@ -274,7 +326,20 @@ def test_fit_per_facet_ci_plotnine_keyword():
 def test_fit_shade_pvalue_keyword_dict_form():
     obs, _dist, null, _ci = _fit_obs_null_ci()
     p = null.visualize(engine="plotly", shade_pvalue={"obs_stat": obs, "direction": "right"})
-    assert len(p.figure.layout.shapes) >= 3
+    assert len(p.figure.layout.shapes) == 3
+
+
+def test_visualize_passes_a_fit_to_visualize_fit():
+    # R's visualize() draws a fit distribution as one panel per term
+    _obs, dist, _null, _ci = _fit_obs_null_ci()
+    p = visualize(dist)
+    assert p.terms == ["bedrooms", "intercept", "living_area"]
+
+
+def test_scalar_shade_on_a_fit_plot_shades_every_panel():
+    _obs, dist, _null, _ci = _fit_obs_null_ci()
+    p = visualize_fit(dist, engine="plotly") + shade_p_value(0.0, direction=None)
+    assert len(p.figure.layout.shapes) == 3
 
 
 def test_per_term_obs_accepts_table_and_dict():
@@ -307,54 +372,141 @@ def test_per_facet_skips_unknown_terms():
     # p-value path: a dict with a term not among the facets is skipped too
     obs_with_ghost = {"living_area": 90.0, "ghost": 1.0}
     pp = visualize_fit(dist, engine="plotly") + shade_p_value(obs_with_ghost, direction="right")
-    assert len(pp.figure.layout.shapes) == 2  # only living_area shaded (1 vline + 1 rect)
+    assert len(pp.figure.layout.shapes) == 1  # only living_area: one line
     gp = visualize_fit(dist, engine="plotnine") + shade_p_value(obs_with_ghost, direction="right")
     assert isinstance(gp.gg, ggplot)
 
 
-def test_subplot_xrange_fallback():
-    from moderndive.infer.viz._plotly import _subplot_xrange
-
-    assert _subplot_xrange(go.Figure(), 1) == (-1.0, 1.0)
-
-
-def _plotly_rects(fig):
-    """(x0, x1) of each shaded region, left end first."""
-    return [tuple(sorted((s.x0, s.x1))) for s in fig.layout.shapes if s.type == "rect"]
-
-
 @pytest.mark.parametrize("direction", ["right", "left", "two-sided"])
-@pytest.mark.parametrize("scale", [0.5, 5.0])
+@pytest.mark.parametrize("scale", [0.5, 5.0, -5.0])
 def test_plotly_p_value_shade_is_on_the_tail_side(direction, scale):
-    # The observed statistic inside the null distribution (0.5 of its largest
-    # value) and far beyond it (5 times). Before 0.3.1 the second case shaded
-    # the gap between the distribution and the statistic, not the tail.
+    # The observed statistic inside the null distribution and far beyond it on
+    # either side. The area is always on the tail side of the statistic (before
+    # 0.3.1 a statistic beyond the data shaded the gap instead), and it covers
+    # only bars, so a tail with no bars has no area.
     _, null = _null_diff()
-    largest = float(null.data["stat"].abs().max())
-    obs = largest * scale
+    values = null.data["stat"].to_numpy()
+    obs = float(abs(values).max()) * scale
     p = visualize(null, bins=25, engine="plotly") + shade_p_value(obs_stat=obs, direction=direction)
-    rects = sorted(_plotly_rects(p.figure))
+    xs = [x for t in _tail_traces(p.figure) for x in t.x]
     if direction == "right":
-        assert len(rects) == 1
-        assert rects[0][0] == pytest.approx(obs) and rects[0][1] > obs
+        assert all(x >= obs for x in xs)
     elif direction == "left":
-        assert len(rects) == 1
-        # everything at or below the statistic: the region starts left of all the data
-        assert rects[0][1] == pytest.approx(obs)
-        assert rects[0][0] < float(null.data["stat"].min())
+        assert all(x <= obs for x in xs)
     else:
-        assert len(rects) == 2
-        assert rects[0][1] == pytest.approx(-obs) and rects[0][0] < -obs
-        assert rects[1][0] == pytest.approx(obs) and rects[1][1] > obs
+        from moderndive.infer.viz._common import mirror_obs_stat
+
+        lo, hi = sorted((obs, mirror_obs_stat(values, obs)))
+        # infer nudges the left area's last point by 1e-5 of its value
+        assert all(x <= lo + 1e-5 * abs(lo) or x >= hi for x in xs)
+    if (direction == "right" and scale == 5.0) or (direction == "left" and scale == -5.0):
+        assert xs == []
 
 
-def test_plotly_left_shade_when_the_statistic_is_below_all_the_data():
-    # The mirror of the case above: a left-tailed test whose observed statistic
-    # lies far below the null distribution. The region must end at the
-    # statistic and start to its left, not run from the statistic up to the data.
-    _, null = _null_diff()
-    obs = -5 * float(null.data["stat"].abs().max())
-    p = visualize(null, bins=25, engine="plotly") + shade_p_value(obs_stat=obs, direction="left")
-    rects = _plotly_rects(p.figure)
-    assert len(rects) == 1
-    assert rects[0][1] == pytest.approx(obs) and rects[0][0] < obs
+# ---- edge cases of the R-matching geometry and arguments ----
+
+
+def test_bin_breaks_edge_cases_match_ggplot2():
+    from moderndive.infer.viz._common import bin_breaks
+
+    # values from ggplot2 4.0.3: layer_data(ggplot(...) + geom_histogram(bins = b))
+    assert bin_breaks(np.array([5.0, 5.0, 5.0]), 15) == pytest.approx([4.95, 5.05])
+    assert bin_breaks(np.array([0.0, 1.0, 0.3]), 1) == pytest.approx([0.0, 1.0])
+    assert bin_breaks(np.array([-2.0, 0.0, 3.0]), 6) == pytest.approx(
+        [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5, 3.5]
+    )
+
+
+def test_one_distinct_value_draws_one_bar():
+    import polars as pl
+
+    from moderndive.infer.core import Distribution
+
+    same = Distribution(data=pl.DataFrame({"replicate": [1, 2, 3], "stat": [0.5] * 3}), stat="prop")
+    bars = visualize(same).viz.panels[0].bars
+    # ggplot2's resolution() is 1 for a single value, so the bar is 0.9 wide
+    assert (bars.xmin[0], bars.xmax[0], bars.count[0]) == pytest.approx((0.05, 0.95, 3.0))
+
+
+def test_theory_of_matches_r_set_params():
+    from moderndive.infer.theoretical import theory_of
+
+    evals, gss = md.load_evals(), md.load_gss()
+    assert theory_of(evals, "score", None) == ("t", 462.0, None)
+    assert theory_of(evals, "score", "rank") == ("F", 2.0, 460.0)
+    # Welch df, as R's t.test(score ~ gender)$parameter gives it
+    name, df, _ = theory_of(evals, "score", "gender")
+    assert (name, df) == ("t", pytest.approx(398.70130965664, rel=1e-12))
+    assert theory_of(evals, "gender", None) == ("z", None, None)
+    assert theory_of(evals, "gender", "language") == ("z", None, None)
+    assert theory_of(gss, "finrela", None) == ("Chisq", 5.0, None)
+    assert theory_of(gss, "finrela", "sex") == ("Chisq", 5.0, None)
+    assert theory_of(evals, "score", "age") is None  # numeric explanatory
+    assert theory_of(evals, "score", "age + rank") is None  # several terms
+
+
+def test_assume_theory_tuples():
+    assert md.assume("F", df=(2, 10)).theory_tuple() == ("F", 2.0, 10.0)
+    assert md.assume("Chisq", df=3).theory_tuple() == ("Chisq", 3.0, None)
+    assert md.assume("z").theory_tuple() == ("z", None, None)
+    with pytest.raises(ValueError, match="unknown theoretical distribution"):
+        md.assume("beta").theory_tuple()
+    for name, df in (("F", (2, 10)), ("Chisq", 3), ("z", None)):
+        p = md.assume(name, df=df).visualize() + shade_p_value(1.5, "right")
+        assert p.figure.layout.title.text.startswith("Theoretical ")
+
+
+def test_shade_arguments_follow_r():
+    import polars as pl
+
+    boot = _boot()
+    base = visualize(boot)
+    # obs_stat=None or endpoints=None leaves the plot unchanged
+    assert base + shade_p_value(None, "right") is base
+    assert base + shade_confidence_interval(None) is base
+    # a data frame: R uses its first value and warns unless it is 1 x 1
+    assert shade_p_value(pl.DataFrame({"stat": [3.6]}), "right").obs_stat == 3.6
+    with pytest.warns(UserWarning, match="first row and first column"):
+        spec = shade_p_value(pl.DataFrame({"a": [3.6, 9.0], "b": [1.0, 2.0]}), "right")
+    assert spec.obs_stat == 3.6
+    with pytest.raises(TypeError, match="must be numeric"):
+        shade_p_value("big", "right")
+    with pytest.raises(TypeError, match="`color` must be a color string"):
+        shade_p_value(3.6, "right", color=None)
+    with pytest.raises(TypeError, match="`fill` must be a color string"):
+        shade_confidence_interval((1, 2), fill=3)
+    # endpoints: a 1 x 2 frame by position, or the first two of a longer vector
+    ci = pl.DataFrame({"lo": [3.5], "hi": [3.7]})
+    assert shade_confidence_interval(ci).lower == 3.5
+    with pytest.raises(ValueError, match="1 x 2"):
+        shade_confidence_interval(pl.concat([ci, ci]))
+    with pytest.warns(UserWarning, match="first two entries"):
+        spec = shade_confidence_interval([3.5, 3.7, 3.9])
+    assert (spec.lower, spec.upper) == (3.5, 3.7)
+
+
+def test_parallel_slopes_level_order_and_one_group():
+    import polars as pl
+
+    evals = md.load_evals()
+    # an Enum keeps its own level order, as an R factor does
+    ordered = evals.with_columns(
+        pl.col("rank").cast(pl.Enum(["tenured", "tenure track", "teaching"]))
+    )
+    fig = md.gg_categorical_model(ordered, "score", "rank")
+    assert list(fig.layout.xaxis.categoryarray) == ["tenured", "tenure track", "teaching"]
+    one = evals.filter(pl.col("ethnicity") == "minority")
+    with pytest.warns(UserWarning, match="Basic model is fitted"):
+        md.gg_parallel_slopes(one, "score", "age", "ethnicity")
+
+
+def test_parallel_slopes_points_and_line_share_a_color():
+    # 0.3.1 colored the points in data order and the lines in sorted order, so
+    # data that starts with "not minority" got blue points and a red line.
+    evals = md.load_evals().sort("ethnicity", descending=True)
+    fig = md.gg_parallel_slopes(evals, "score", "age", "ethnicity")
+    points = {t.name: t.marker.color.upper() for t in fig.data if t.mode == "markers"}
+    lines = {
+        t.name.removesuffix(" fit"): t.line.color.upper() for t in fig.data if t.mode == "lines"
+    }
+    assert points == lines

@@ -10,6 +10,8 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+## 0.4.0 (2026-12-29)
+
 Plots now match R `infer` and R `moderndive`. Checked against R output saved in
 `tests/fixtures/viz/` by `tools/viz_reference.R`; see
 `tests/test_viz_r_parity.py`.

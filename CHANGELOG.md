@@ -10,6 +10,8 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+## 0.5.0 (2026-12-29)
+
 ### Added
 
 - **`fit(family=..., weights=..., offset=..., **kwargs)`** on `specify()`,

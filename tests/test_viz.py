@@ -316,3 +316,45 @@ def test_subplot_xrange_fallback():
     from moderndive.infer.viz._plotly import _subplot_xrange
 
     assert _subplot_xrange(go.Figure(), 1) == (-1.0, 1.0)
+
+
+def _plotly_rects(fig):
+    """(x0, x1) of each shaded region, left end first."""
+    return [tuple(sorted((s.x0, s.x1))) for s in fig.layout.shapes if s.type == "rect"]
+
+
+@pytest.mark.parametrize("direction", ["right", "left", "two-sided"])
+@pytest.mark.parametrize("scale", [0.5, 5.0])
+def test_plotly_p_value_shade_is_on_the_tail_side(direction, scale):
+    # The observed statistic inside the null distribution (0.5 of its largest
+    # value) and far beyond it (5 times). Before 0.3.1 the second case shaded
+    # the gap between the distribution and the statistic, not the tail.
+    _, null = _null_diff()
+    largest = float(null.data["stat"].abs().max())
+    obs = largest * scale
+    p = visualize(null, bins=25, engine="plotly") + shade_p_value(obs_stat=obs, direction=direction)
+    rects = sorted(_plotly_rects(p.figure))
+    if direction == "right":
+        assert len(rects) == 1
+        assert rects[0][0] == pytest.approx(obs) and rects[0][1] > obs
+    elif direction == "left":
+        assert len(rects) == 1
+        # everything at or below the statistic: the region starts left of all the data
+        assert rects[0][1] == pytest.approx(obs)
+        assert rects[0][0] < float(null.data["stat"].min())
+    else:
+        assert len(rects) == 2
+        assert rects[0][1] == pytest.approx(-obs) and rects[0][0] < -obs
+        assert rects[1][0] == pytest.approx(obs) and rects[1][1] > obs
+
+
+def test_plotly_left_shade_when_the_statistic_is_below_all_the_data():
+    # The mirror of the case above: a left-tailed test whose observed statistic
+    # lies far below the null distribution. The region must end at the
+    # statistic and start to its left, not run from the statistic up to the data.
+    _, null = _null_diff()
+    obs = -5 * float(null.data["stat"].abs().max())
+    p = visualize(null, bins=25, engine="plotly") + shade_p_value(obs_stat=obs, direction="left")
+    rects = _plotly_rects(p.figure)
+    assert len(rects) == 1
+    assert rects[0][1] == pytest.approx(obs) and rects[0][0] < obs

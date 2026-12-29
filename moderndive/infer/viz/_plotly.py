@@ -98,12 +98,19 @@ def _data_range(fig) -> tuple[float, float]:
     return lo - pad, hi + pad
 
 
-def _clip(value: float, lo: float, hi: float) -> float:
-    if value == C._INF:
-        return hi
-    if value == -C._INF:
-        return lo
-    return value
+def _shade_ends(xmin: float, xmax: float, lo: float, hi: float) -> tuple[float, float]:
+    """Finite ends for a shaded region whose outer end is infinite.
+
+    The outer end is the edge of the data. When the observed statistic lies
+    beyond the data, the edge of the data is on the wrong side of it, and a
+    region clipped there covered the gap between the distribution and the
+    statistic in place of the tail. The outer end then goes a little beyond
+    the statistic, so the shade is always on the tail side of the line.
+    """
+    pad = (hi - lo) * 0.05 or 1.0
+    x0 = min(lo, xmax - pad) if xmin == -C._INF else xmin
+    x1 = max(hi, xmin + pad) if xmax == C._INF else xmax
+    return x0, x1
 
 
 def apply_shade_px(fig, spec):
@@ -121,9 +128,10 @@ def apply_shade_px(fig, spec):
                 x=x, line={"color": lc, "width": 2, "dash": "dash" if dashed else "solid"}
             )
         for xmin, xmax in rects:
+            x0, x1 = _shade_ends(xmin, xmax, lo, hi)
             out.add_vrect(
-                x0=_clip(xmin, lo, hi),
-                x1=_clip(xmax, lo, hi),
+                x0=x0,
+                x1=x1,
                 fillcolor=fc,
                 opacity=0.3,
                 line_width=0,
@@ -177,9 +185,10 @@ def apply_fit_shade_px(fig, spec, terms):
                     col=col,
                 )
             for xmin, xmax in rects:
+                x0, x1 = _shade_ends(xmin, xmax, lo, hi)
                 out.add_vrect(
-                    x0=_clip(xmin, lo, hi),
-                    x1=_clip(xmax, lo, hi),
+                    x0=x0,
+                    x1=x1,
                     fillcolor=fc,
                     opacity=0.3,
                     line_width=0,

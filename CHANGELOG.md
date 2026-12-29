@@ -8,6 +8,20 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 (c) why. Breaking changes require a minor/major version bump, never a patch.
 -->
 
+## Unreleased
+
+## 0.3.1 (2026-12-29)
+
+### Fixed
+
+- `shade_p_value()` with `engine="plotly"`: when the observed statistic lies
+  outside the range of the plotted distribution, the shaded region covered the
+  gap between the distribution and the statistic. It now starts at the
+  statistic and runs outward, on the tail side of the line, as the `plotnine`
+  engine already did. This also holds for the per-term shading of
+  `visualize_fit()`. A statistic inside the distribution is shaded as before.
+  No computed value changes: p-values and intervals are the same.
+
 ## 0.3.0 (2026-08-03)
 
 Continues the **R data-parity** line: the datasets the R edition's end-of-chapter

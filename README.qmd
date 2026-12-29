@@ -123,6 +123,10 @@ make build-data              # rebuild the bundled Parquet datasets (needs R; se
 make build                   # build the wheel/sdist
 ```
 
+Building the documentation needs Python 3.13 or later: the Sphinx tools in the
+`doc` extra are installed only there (Sphinx 9.2 is the first release that
+allows the docutils security fix).
+
 The test suite is held at **100% statement coverage** (enforced in CI via
 `--cov-fail-under=100`). Releases are automated on `v*` tags — see
 [RELEASING.md](RELEASING.md).

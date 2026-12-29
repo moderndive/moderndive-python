@@ -134,6 +134,15 @@ These change numbers or tables that existing code gets. Each now equals R's.
 - The `DD_vs_SB` description: census tracts in eastern Massachusetts, not US
   counties.
 
+### Security
+
+- The `doc` extra now needs docutils 0.23.1 or later (two security advisories),
+  which only Sphinx 9.2 allows, and Sphinx 9.2 needs Python 3.13. The Sphinx
+  tools in the `doc` extra are therefore installed on Python 3.13 and later
+  only; the docs build (CI and Read the Docs) moved to Python 3.13. The locked
+  soupsieve is now 4.1.6 on every Python (three advisories fixed). The core
+  package and its supported Pythons (3.11 and later) are unchanged.
+
 ## 0.3.1 (2026-12-29)
 
 ### Fixed

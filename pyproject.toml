@@ -58,15 +58,20 @@ image = ["kaleido>=0.2"]
 # Interactive DataTables for View(); the Python counterpart of R's DT::datatable.
 # Optional so the core stays light and Pyodide-friendly.
 view = ["itables>=2.0"]
+# The Sphinx tools need Python 3.13+: docutils 0.23.1 fixes two security
+# advisories (Dependabot, December 2026), and Sphinx 9.2, the first Sphinx that
+# allows it, needs Python 3.13.
+# On older Pythons the doc extra installs only the kernel and display helpers.
 doc = [
-    "sphinx>=7.0",
-    "furo>=2024.1",
-    "myst-nb>=1.1",            # MyST markdown + executes {code-cell} blocks
+    "sphinx>=9.2; python_version >= '3.13'",
+    "docutils>=0.23.1; python_version >= '3.13'",
+    "furo>=2024.1; python_version >= '3.13'",
+    "myst-nb>=1.1; python_version >= '3.13'",   # MyST markdown + executes {code-cell} blocks
     "ipykernel>=6.29",         # kernel myst-nb runs the cells in
     "kaleido>=0.2",            # static PNG export of plotly figures for the docs
     "itables>=2.0",            # interactive tables for View() examples
-    "sphinx-autodoc-typehints>=2.0",
-    "sphinx-copybutton>=0.5",
+    "sphinx-autodoc-typehints>=2.0; python_version >= '3.13'",
+    "sphinx-copybutton>=0.5; python_version >= '3.13'",
 ]
 dev = ["moderndive[test,doc,view]", "ruff>=0.6", "pre-commit>=3.0"]
 

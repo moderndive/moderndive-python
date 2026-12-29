@@ -14,7 +14,54 @@ Plots now match R `infer` and R `moderndive`. Checked against R output saved in
 `tests/fixtures/viz/` by `tools/viz_reference.R`; see
 `tests/test_viz_r_parity.py`.
 
+Computed results now match R too: intervals, p-values, `assume()`, the test
+wrappers, `fit()`, regression tables and summaries, `tidy_summary()`, and the
+datasets' factor levels. Checked against R output saved in `tests/fixtures/parity/`
+by `tools/parity_reference.R` and `tools/edge_reference.R`; see
+`tests/test_r_parity_reference.py` and `tests/test_parity_edge_cases.py`.
+
 ### ⚠️ Breaking changes
+
+These change numbers or tables that existing code gets. Each now equals R's.
+
+- **Factor columns are polars `Enum` columns with R's level order** in the 15
+  datasets that have factors in R (`gss`, `evals`, `promotions`, `house_prices`,
+  `MA_schools`, `un_member_states_2024`, ...). Regression baselines, group order,
+  and the default `order` now follow R's levels: for example the
+  `MA_schools` baseline is `"small"` and `house_prices$condition` is a factor
+  (it was a number). To get plain strings, cast:
+  `df.with_columns(pl.col("x").cast(pl.String))`. Polars does not join an `Enum`
+  column to a string column; cast one side first. Why: R's baselines and order.
+- **`get_regression_table` term names use R's `-`** (`continent-Asia`, was
+  `continent: Asia`) and terms come in R's order (main effects, then
+  interactions). GLM confidence intervals are R's profile-likelihood intervals
+  (were Wald intervals), and a GLM with an estimated dispersion (Gaussian) uses
+  t p-values. Restore the old names with `default_categorical_levels=True`.
+- **`get_regression_summaries` for a GLM** has R's column order, and `mse` and
+  `rmse` are no longer rounded (also for `lm`).
+- **`tidy_summary`** has R's layout: numeric rows first, then one row per level
+  of each categorical column (`type` is `"factor"`, `"character"`, or
+  `"logical"`), unrounded (`digits=None`), with R's quantiles; date columns are
+  left out. Pass `digits=3` to round.
+- **`get_confidence_interval(type="bias-corrected")`** counts statistics equal to
+  the estimate, as R does (`<=`). **`fit()` percentile intervals** use R's
+  quantile rule (they took the nearest value). **`fit()` two-sided p-values**
+  use infer's `2 × min(left, right)` rule.
+- **`assume()` p-values respect `direction`** for `F` and `Chisq` (they were
+  always right-tailed), as R infer does.
+- **No `order`** for a two-group statistic or test wrapper now uses the first two
+  levels with R's warning (it was an error).
+- **`fit()`** gives a logistic model for a two-level categorical response, with
+  R's term names (`collegedegree`) and order, as R infer does.
+- **`t_test`** returns R's columns (`t_df`, `estimate`, `lower_ci`, `upper_ci`;
+  a one-sided interval for a one-sided test) and stops when a group has fewer
+  than two values. **`prop_test`** returns R's columns: no `estimate`; an
+  interval only when no `p` is given; `alternative` is `"two.sided"`; `z=True`
+  turns off the continuity correction; three or more groups give a chi-square
+  test. The one-proportion interval uses R's capped continuity correction
+  (it was 0.5 even when `x = n/2`). **`chisq_test`** uses Yates' correction on a
+  2 × 2 table by default (`correct=True`, as R); pass `correct=False` for the old
+  statistic. An expected count below 5 gives R's warning.
 
 - **Two-sided p-value shading used the wrong mirror point.** It mirrored the
   observed statistic about 0. For a null distribution not centered at 0 (one
@@ -59,12 +106,33 @@ Plots now match R `infer` and R `moderndive`. Checked against R output saved in
   `visualize()` of a fit distribution draws one panel per term.
 - `Distribution.theory`: the theory-based distribution R infer pairs with the
   specification, and `moderndive.infer.theoretical.theory_of()`.
+- `assume()` on a hypothesis or alone (`assume("t", df=10)`), with R's degrees of
+  freedom, errors, and messages; theory-based confidence intervals from
+  `assume(...).get_confidence_interval(point_estimate=...)`; standard errors on
+  `calculate()` output (`.se`).
+- `generate()` output shows R's table (`replicate` plus the variables);
+  `.to_frame()` returns it.
+- `get_correlation()` on grouped data (`df.group_by("g")` or pandas `groupby`).
+- `View(n=1000, full=False, seed=None, quiet=False)`: R's random sample for
+  large frames.
+- `rep_sample_n(size=)` (R's name), `geom_parallel_slopes(formula=)`, and R's
+  `y`/`num_x`/`cat_x` names in `gg_parallel_slopes()`.
+- `t_test(conf_int=)`, `prop_test(correct=)` with R's default, and
+  `chisq_test(correct=)`.
+- A p-value of 0 gives R's warning; `NaN` statistics give R's error (p-values)
+  or warning (intervals).
+- `tools/export_r_values.R` and `tools/check_data_values.py`: the weekly drift
+  workflow now compares every value and factor level with R's data.
 
 ### Fixed
 
 - `gg_parallel_slopes(engine="plotly")` could give a group's points and line
   different colors: the points took colors in data order, the lines in sorted
   order. Both now use the level order.
+- In the browser (Pyodide), datasets and `to_pandas()` keep R's factor level
+  order.
+- The `DD_vs_SB` description: census tracts in eastern Massachusetts, not US
+  counties.
 
 ## 0.3.1 (2026-12-29)
 

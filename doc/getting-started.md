@@ -54,8 +54,9 @@ md.View(yawn)
 
 ## A first summary
 
-`tidy_summary` gives a per-variable five-number summary (numeric) or counts
-(categorical):
+`tidy_summary` gives a five-number summary, mean, and standard deviation for
+each numeric column, and a count for each level of a categorical column, as R's
+`tidy_summary()` does:
 
 ```{code-cell} python
 from moderndive import tidy_summary

@@ -30,6 +30,7 @@ from moderndive import (
     shade_p_value,
     visualize,
 )
+from moderndive._messaging import ModernDiveMessage
 
 # ============================ median point null =========================
 
@@ -85,20 +86,34 @@ def test_prop_test_two_sample_no_correction_and_z():
     )
     assert nc["statistic"][0] == pytest.approx(0.10504, abs=1e-4)  # R X-squared, correct=FALSE
     z = prop_test(g, formula="yawn ~ group", success="yes", order=("seed", "control"), z=True)
-    assert "chisq_df" not in z.columns
-    assert {"statistic", "p_value", "estimate", "alternative", "lower_ci", "upper_ci"} <= set(
-        z.columns
-    )
+    # R infer: z=TRUE drops chisq_df and turns off the continuity correction.
+    assert z.columns == ["statistic", "p_value", "alternative", "lower_ci", "upper_ci"]
+    assert z["statistic"][0] == pytest.approx(0.3241019, abs=1e-6)
+    assert z["p_value"][0] == pytest.approx(0.7458609, abs=1e-6)
+    assert z["lower_ci"][0] == pytest.approx(-0.2175577, abs=1e-6)
+    assert z["upper_ci"][0] == pytest.approx(0.305793, abs=1e-6)
 
 
 def test_prop_test_one_sample_matches_r():
     df = pl.DataFrame({"x": ["yes"] * 14 + ["no"] * 36})
     out = prop_test(df, response="x", success="yes", p=0.3)
-    # R prop.test(14, 50, p=0.3): X-squared 0.02381, p 0.87737, Wilson CI [0.1667, 0.4271]
+    # R prop.test(14, 50, p=0.3): X-squared 0.02381, p 0.87737. With `p` given,
+    # R infer reports no interval.
     assert out["statistic"][0] == pytest.approx(0.02381, abs=1e-4)
     assert out["p_value"][0] == pytest.approx(0.87737, abs=1e-4)
-    assert out["lower_ci"][0] == pytest.approx(0.1667, abs=1e-3)
-    assert out["upper_ci"][0] == pytest.approx(0.4271, abs=1e-3)
+    assert out.columns == ["statistic", "chisq_df", "p_value", "alternative"]
+    # Without `p` (null p = .5, with R's message): Wilson CI [0.166694, 0.4271098]
+    with pytest.warns(ModernDiveMessage, match="No `p` argument"):
+        nop = prop_test(df, response="x", success="yes")
+    assert nop["statistic"][0] == pytest.approx(8.82)
+    assert nop["lower_ci"][0] == pytest.approx(0.166694, abs=1e-6)
+    assert nop["upper_ci"][0] == pytest.approx(0.4271098, abs=1e-6)
+    with pytest.warns(ModernDiveMessage):
+        gt = prop_test(df, response="x", success="yes", alternative="greater")
+    # R: one-sided interval [0.180529, 1], p 0.9985103
+    assert gt["p_value"][0] == pytest.approx(0.9985103, abs=1e-6)
+    assert gt["lower_ci"][0] == pytest.approx(0.180529, abs=1e-6)
+    assert gt["upper_ci"][0] == 1.0
     # one-sided alternative matches R's "less" p-value
     less = prop_test(df, response="x", success="yes", p=0.3, alternative="less")
     assert less["p_value"][0] == pytest.approx(0.43869, abs=1e-4)
@@ -106,10 +121,12 @@ def test_prop_test_one_sample_matches_r():
 
 def test_prop_test_one_sample_no_correction_ci():
     df = pl.DataFrame({"x": ["yes"] * 14 + ["no"] * 36})
-    out = prop_test(df, response="x", success="yes", p=0.3, correct=False)
-    # uncorrected Wilson score interval for x=14, n=50
-    assert out["lower_ci"][0] == pytest.approx(0.1747, abs=1e-3)
-    assert out["upper_ci"][0] == pytest.approx(0.4167, abs=1e-3)
+    with pytest.warns(ModernDiveMessage):
+        out = prop_test(df, response="x", success="yes", correct=False)
+    # R: uncorrected Wilson score interval for x=14, n=50; X-squared 9.68
+    assert out["statistic"][0] == pytest.approx(9.68)
+    assert out["lower_ci"][0] == pytest.approx(0.1747417, abs=1e-6)
+    assert out["upper_ci"][0] == pytest.approx(0.4166512, abs=1e-6)
 
 
 def test_prop_test_conf_int_false_drops_ci():
@@ -118,9 +135,14 @@ def test_prop_test_conf_int_false_drops_ci():
     assert "lower_ci" not in out.columns and "upper_ci" not in out.columns
 
 
-def test_prop_test_two_sample_needs_order():
-    with pytest.raises(ValueError, match="order"):
-        prop_test(_two_group(), formula="yawn ~ group", success="yes")
+def test_prop_test_two_sample_default_order_warns_like_r():
+    # R: no `order` uses the level order ("control" - "seed") with a warning.
+    with pytest.warns(UserWarning, match='order "control" - "seed"'):
+        out = prop_test(_two_group(), formula="yawn ~ group", success="yes")
+    assert out["lower_ci"][0] == pytest.approx(-0.3499107, abs=1e-6)
+    assert out["upper_ci"][0] == pytest.approx(0.2616754, abs=1e-6)
+    with pytest.raises(ValueError, match="is not a level"):
+        prop_test(_two_group(), formula="yawn ~ group", success="yes", order=("seed", "x"))
 
 
 # ============================ rep sampling ==============================

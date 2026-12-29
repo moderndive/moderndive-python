@@ -48,6 +48,40 @@ def _correlate(x_vals, y_vals, method: str) -> float:
     return float(fn(x_vals, y_vals).statistic)
 
 
+def _ungroup(data) -> tuple[pl.DataFrame, list[str]]:
+    """Split grouped data into the frame and its grouping column names.
+
+    Accepts a polars ``DataFrame.group_by(...)`` result, a pandas
+    ``DataFrame.groupby(...)`` result, or a plain polars/pandas frame (no groups).
+    """
+    if isinstance(data, pl.dataframe.group_by.GroupBy):
+        keys = list(data.by)
+        if data.named_by or not all(isinstance(k, str) for k in keys):
+            raise TypeError(
+                helpful_error(
+                    "get_correlation() needs grouping by column names.",
+                    'Use df.group_by("col") or df.group_by("col1", "col2").',
+                )
+            )
+        return data.df, keys
+    obj = getattr(data, "obj", None)
+    if obj is not None and hasattr(data, "keys"):  # pandas DataFrameGroupBy
+        keys = data.keys if isinstance(data.keys, list) else [data.keys]
+        frame = pl.from_pandas(obj)
+        # Keep a pandas Categorical's category order (polars sorts its own
+        # Categorical by value).
+        frame = frame.with_columns(
+            [
+                pl.col(c).cast(pl.Utf8).cast(pl.Enum([str(v) for v in obj[c].cat.categories]))
+                for c in obj.columns
+                if str(obj[c].dtype) == "category"
+            ]
+        )
+        return frame, [str(k) for k in keys]
+    df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    return df, []
+
+
 def get_correlation(
     data,
     formula: str | None = None,
@@ -77,6 +111,10 @@ def get_correlation(
 
     A short note points to a full pairwise correlation matrix when there are
     multiple predictors; silence it with ``quiet=True``.
+
+    Grouped data (``df.group_by("g")``, as R's ``group_by()``) gives one
+    correlation per group: the grouping columns come first, in the groups' level
+    order (an Enum's category order, otherwise sorted, nulls last), as in R.
     """
     if method not in _CORR_METHODS:
         raise ValueError(
@@ -85,7 +123,7 @@ def get_correlation(
                 "Use 'pearson' (linear), 'spearman' (rank), or 'kendall'.",
             )
         )
-    df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    df, groups = _ungroup(data)
 
     if formula is not None:
         if x is not None or y is not None:
@@ -106,7 +144,7 @@ def get_correlation(
             )
         outcome, predictors = y, [x]
 
-    missing = [c for c in [outcome, *predictors] if c not in df.columns]
+    missing = [c for c in [outcome, *predictors, *groups] if c not in df.columns]
     if missing:
         raise ValueError(
             helpful_error(
@@ -115,17 +153,18 @@ def get_correlation(
             )
         )
 
-    cors: dict[str, float] = {}
-    for predictor in predictors:
-        pair = df.select(predictor, outcome)
-        if na_rm:
-            pair = pair.drop_nulls()
-        cors[predictor] = _correlate(pair[predictor].to_numpy(), pair[outcome].to_numpy(), method)
+    def _cors(frame: pl.DataFrame) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for predictor in predictors:
+            pair = frame.select(predictor, outcome)
+            if na_rm:
+                pair = pair.drop_nulls()
+            out[predictor] = _correlate(
+                pair[predictor].to_numpy(), pair[outcome].to_numpy(), method
+            )
+        return out
 
-    if len(predictors) == 1:
-        return pl.DataFrame({"cor": [cors[predictors[0]]]})
-
-    if not quiet:
+    if len(predictors) > 1 and not quiet:
         inform(
             f"Computing correlations of `{outcome}` against {len(predictors)} predictors.",
             "For a full pairwise matrix (incl. predictor–predictor correlations), "
@@ -133,6 +172,26 @@ def get_correlation(
             "Pass quiet=True to silence this message.",
         )
 
+    if groups:
+        keys = df.select(groups).unique().sort(groups, nulls_last=True)
+        rows = []
+        for key in keys.iter_rows(named=True):
+            mask = pl.all_horizontal(
+                [pl.col(g).is_null() if v is None else pl.col(g) == v for g, v in key.items()]
+            )
+            cors = _cors(df.filter(mask))
+            if len(predictors) == 1:
+                rows.append({**key, "cor": cors[predictors[0]]})
+            elif wide:
+                rows.append({**key, **cors})
+            else:
+                rows.extend({**key, "predictor": p, "cor": cors[p]} for p in predictors)
+        out = pl.DataFrame(rows)
+        return out.with_columns([pl.col(g).cast(df.schema[g]) for g in groups])
+
+    cors = _cors(df)
+    if len(predictors) == 1:
+        return pl.DataFrame({"cor": [cors[predictors[0]]]})
     if wide:
         return pl.DataFrame({predictor: [cors[predictor]] for predictor in predictors})
     return pl.DataFrame(

@@ -3,21 +3,77 @@
 ``t_test()``, ``prop_test()``, ``chisq_test()`` and the statistic-only
 ``t_stat()`` / ``chisq_stat()``. Each accepts a polars DataFrame plus either a
 ``formula="y ~ x"`` or ``response=``/``explanatory=`` columns, and returns a
-small polars DataFrame of results (built on :mod:`scipy.stats`).
+small polars DataFrame of results (built on :mod:`scipy.stats`). The columns,
+their order, and the ``alternative`` labels follow R ``infer``.
 """
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import polars as pl
 
-from .core import _parse_formula
+from .._messaging import inform
+from .core import _levels, _parse_formula
+
+_GREATER = {"greater", "right"}
+_LESS = {"less", "left"}
+_TWO = {"two-sided", "two_sided", "two sided", "two.sided"}
 
 
 def _resolve(formula, response, explanatory):
     if formula is not None:
         return _parse_formula(formula)
     return response, explanatory
+
+
+def _frame(data) -> pl.DataFrame:
+    return data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+
+
+def _alternative(alternative: str) -> tuple[str, str]:
+    """``(label, scipy_name)``: R reports a two-sided test as ``"two.sided"``."""
+    if alternative in _TWO:
+        return "two.sided", "two-sided"
+    if alternative in _GREATER:
+        return "greater", "greater"
+    if alternative in _LESS:
+        return "less", "less"
+    raise ValueError('alternative must be "two-sided", "greater", or "less"')
+
+
+def _warn_small_expected(expected) -> None:
+    """R's ``prop.test``/``chisq.test`` warning when an expected count is below 5."""
+    if np.any(np.asarray(expected, dtype=float) < 5):
+        warnings.warn("Chi-squared approximation may be incorrect", UserWarning, stacklevel=3)
+
+
+def _default_order(sub: pl.DataFrame, expl: str, order):
+    """R infer's ``check_order(in_calculate = FALSE)`` for the test wrappers."""
+    levels = _levels(sub[expl])
+    if order is None:
+        if len(levels) != 2:
+            raise ValueError(
+                f"{expl!r} needs exactly two levels for this test; it has {len(levels)}."
+            )
+        a, b = str(levels[0]), str(levels[1])
+        warnings.warn(
+            "The statistic is based on a difference or ratio; by default, for "
+            f'difference-based statistics, the explanatory variable is subtracted in the order "{a}" - '
+            f'"{b}", or divided in the order "{a}" / "{b}" for ratio-based statistics. To '
+            f'specify this order yourself, supply `order=("{a}", "{b}")`.',
+            UserWarning,
+            stacklevel=3,
+        )
+        return levels[0], levels[1]
+    order = tuple(order)
+    if len(order) != 2:
+        raise ValueError("`order` is expecting only two entries.")
+    for level in order:
+        if level not in levels:
+            raise ValueError(f"{level} is not a level of the explanatory variable.")
+    return order
 
 
 def t_test(
@@ -29,71 +85,92 @@ def t_test(
     order: tuple[object, object] | None = None,
     alternative: str = "two-sided",
     mu: float = 0.0,
+    conf_int: bool = True,
     conf_level: float = 0.95,
 ) -> pl.DataFrame:
-    """One-sample (no explanatory) or two-sample (Welch) t-test, tidy output."""
+    """One-sample or two-sample (Welch) t-test, tidy output, as R ``infer::t_test()``.
+
+    Columns: ``statistic``, ``t_df``, ``p_value``, ``alternative``,
+    ``estimate``, and with ``conf_int=True`` the ``lower_ci``/``upper_ci`` of a
+    ``conf_level`` interval (one-sided for a one-sided ``alternative``, as in R).
+    For two samples, ``estimate`` is the difference in means in ``order``; with
+    no ``order`` the explanatory variable's level order is used, with R's
+    warning.
+    """
     from scipy import stats
 
+    if not 0 < conf_level < 1:
+        raise ValueError("The value of `conf_level` must be between 0 and 1, non-inclusive.")
+    label, alt = _alternative(alternative)
+    data = _frame(data)
     resp, expl = _resolve(formula, response, explanatory)
     if expl is None:
         x = data[resp].drop_nulls().to_numpy().astype(float)
-        res = stats.ttest_1samp(x, popmean=mu, alternative=alternative)
-        n = x.size
-        se = x.std(ddof=1) / np.sqrt(n)
-        tcrit = stats.t.ppf(1 - (1 - conf_level) / 2, df=n - 1)
-        mean = x.mean()
-        return pl.DataFrame(
-            {
-                "statistic": [float(res.statistic)],
-                "t_df": [float(n - 1)],
-                "p_value": [float(res.pvalue)],
-                "alternative": [alternative],
-                "estimate": [float(mean)],
-                "lower_ci": [float(mean - tcrit * se)],
-                "upper_ci": [float(mean + tcrit * se)],
-            }
-        )
-    if order is None:
-        raise ValueError("two-sample t_test requires order=(group1, group2)")
-    g1, g2 = order
-    sub = data.select(resp, expl).drop_nulls()
-    a = sub.filter(pl.col(expl) == g1)[resp].to_numpy().astype(float)
-    b = sub.filter(pl.col(expl) == g2)[resp].to_numpy().astype(float)
-    res = stats.ttest_ind(a, b, equal_var=False, alternative=alternative)
-    return pl.DataFrame(
-        {
-            "statistic": [float(res.statistic)],
-            "p_value": [float(res.pvalue)],
-            "alternative": [alternative],
-            "estimate": [float(a.mean() - b.mean())],
-        }
-    )
+        if x.size < 2:
+            raise ValueError("not enough 'x' observations")  # R's t.test() error
+        res = stats.ttest_1samp(x, popmean=mu, alternative=alt)
+        estimate = float(x.mean())
+    else:
+        sub = data.select(resp, expl).drop_nulls()
+        g1, g2 = _default_order(sub, expl, order)
+        a = sub.filter(pl.col(expl) == g1)[resp].to_numpy().astype(float)
+        b = sub.filter(pl.col(expl) == g2)[resp].to_numpy().astype(float)
+        for values, which in ((a, "x"), (b, "y")):
+            if values.size < 2:
+                raise ValueError(f"not enough '{which}' observations")  # R's t.test() error
+        # R's two-sample t.test tests the difference in means against `mu`.
+        res = stats.ttest_ind(a - mu, b, equal_var=False, alternative=alt)
+        estimate = float(a.mean() - b.mean())
+    out = {
+        "statistic": [float(res.statistic)],
+        "t_df": [float(res.df)],
+        "p_value": [float(res.pvalue)],
+        "alternative": [label],
+        "estimate": [estimate],
+    }
+    if conf_int:
+        ci = res.confidence_interval(conf_level)
+        shift = mu if expl is not None else 0.0
+        out["lower_ci"] = [float(ci.low) + shift]
+        out["upper_ci"] = [float(ci.high) + shift]
+    return pl.DataFrame(out)
 
 
 def t_stat(data: pl.DataFrame, **kwargs) -> float:
     """The t statistic only (see :func:`t_test`)."""
     kwargs.pop("conf_level", None)
+    kwargs.pop("conf_int", None)
     return float(t_test(data, **kwargs)["statistic"][0])
 
 
-def _wilson_cc(x: int, n: int, conf_level: float, correct: bool) -> tuple[float, float]:
-    """Wilson score interval for one proportion (R prop.test's CI; cc = Yates)."""
+def _wilson_cc(x: int, n: int, conf_level: float, correct: bool, alt: str) -> tuple[float, float]:
+    """R ``prop.test``'s interval for one proportion (Wilson score, with Yates'
+    correction when ``correct``); one-sided for a one-sided ``alt``."""
     from scipy import stats
 
-    z = float(stats.norm.ppf((1 + conf_level) / 2))
+    one_sided = alt != "two-sided"
+    z = float(stats.norm.ppf(conf_level if one_sided else (1 + conf_level) / 2))
     phat = x / n
-    if correct:
-        lo = (
-            2 * x + z**2 - 1 - z * np.sqrt(z**2 - 2 - 1 / n + 4 * phat * (n * (1 - phat) + 1))
-        ) / (2 * (n + z**2))
-        hi = (
-            2 * x + z**2 + 1 + z * np.sqrt(z**2 + 2 - 1 / n + 4 * phat * (n * (1 - phat) - 1))
-        ) / (2 * (n + z**2))
-        return max(0.0, lo), min(1.0, hi)
-    denom = 1 + z**2 / n
-    center = (phat + z**2 / (2 * n)) / denom
-    half = z * np.sqrt(phat * (1 - phat) / n + z**2 / (4 * n**2)) / denom
-    return center - half, center + half
+    # R: YATES <- min(0.5, abs(x - n * p)) with the null p = 0.5 (the interval is
+    # reported only when no `p` is given)
+    yates = min(0.5, abs(x - n * 0.5)) if correct else 0.0
+    z2 = z**2
+
+    def bound(sign: int) -> float:
+        cc = yates * sign
+        p_c = phat + cc / n
+        if (sign < 0 and p_c <= 0) or (sign > 0 and p_c >= 1):
+            return 0.0 if sign < 0 else 1.0
+        centre = p_c + z2 / (2 * n)
+        half = z * np.sqrt(p_c * (1 - p_c) / n + z2 / (4 * n**2))
+        return float((centre + sign * half) / (1 + z2 / n))
+
+    lower, upper = bound(-1), bound(1)
+    if alt == "greater":
+        return lower, 1.0
+    if alt == "less":
+        return 0.0, upper
+    return lower, upper
 
 
 def prop_test(
@@ -107,24 +184,85 @@ def prop_test(
     p: float | None = None,
     alternative: str = "two-sided",
     z: bool = False,
-    correct: bool = True,
+    correct: bool | None = None,
     conf_int: bool = True,
     conf_level: float = 0.95,
 ) -> pl.DataFrame:
-    """Tidy one- or two-proportion test, mirroring R ``infer::prop_test``.
+    """Tidy proportion test, mirroring R ``infer::prop_test()`` (R's ``prop.test``).
 
-    By default reports the **chi-square** statistic (like R's ``prop.test``) with a
-    ``chisq_df`` column; pass ``z=True`` for the signed **z** statistic instead.
-    ``correct`` applies Yates' continuity correction. With ``conf_int=True``
-    (default) the output includes a ``conf_level`` confidence interval — on the
-    proportion (one-sample) or on the difference in proportions (two-sample).
+    - **One proportion:** chi-square test of ``p`` (``0.5`` if not given, with
+      R's message).
+    - **Two proportions:** difference in ``order`` (the explanatory variable's
+      level order if not given, with R's warning).
+    - **Three or more groups:** chi-square test that the proportions are equal
+      (``order`` is ignored, with R's warning).
+
+    Reports the chi-square ``statistic`` and ``chisq_df`` by default; ``z=True``
+    gives the signed z statistic instead (and turns off the continuity
+    correction, as in R). ``correct`` is Yates' correction, on by default. As in
+    R, the ``lower_ci``/``upper_ci`` columns appear only for one or two groups,
+    with ``conf_int=True``, and with no ``p``. ``success`` defaults to the
+    response's first level.
     """
     from scipy import stats
 
+    data = _frame(data)
     resp, expl = _resolve(formula, response, explanatory)
+    correct = False if z else (True if correct is None else correct)
+    label, alt = _alternative(alternative)
+    cols = [resp] if expl is None else [resp, expl]
+    sub = data.select(cols).drop_nulls()
+    for col, role in ((resp, "response"), (expl, "explanatory")):
+        if col is not None and sub.schema[col].is_numeric():
+            raise ValueError(
+                f"The {role} variable of `{col}` is not appropriate since the {role} "
+                "variable is expected to be categorical."
+            )
+    resp_levels = _levels(sub[resp])
+    if len(resp_levels) < 2:
+        # R: stats::prop.test() stops with "table 'x' should have 2 entries".
+        raise ValueError(
+            f"The response variable `{resp}` has only one level in the data; "
+            "prop_test() needs two (R: table 'x' should have 2 entries)."
+        )
+    if len(resp_levels) > 2:
+        raise ValueError("This test is not defined for response variables with more than 2 levels.")
+    if success is None:
+        success = resp_levels[0]
+    elif success not in resp_levels:
+        raise ValueError(f"{success} is not a valid level of {resp}.")
+
+    if expl is not None and len(_levels(sub[expl])) >= 3:
+        if order is not None:
+            warnings.warn(
+                "The `order` argument will be ignored as it is not well-defined for "
+                "explanatory variables with more than 2 levels.",
+                UserWarning,
+                stacklevel=2,
+            )
+        groups = _levels(sub[expl])
+        table = np.array(
+            [
+                [
+                    int((sub.filter(pl.col(expl) == g)[resp] == success).sum()),
+                    int((sub.filter(pl.col(expl) == g)[resp] != success).sum()),
+                ]
+                for g in groups
+            ]
+        )
+        chi2, pval, dof, expected = stats.chi2_contingency(table, correction=False)
+        _warn_small_expected(expected)
+        return pl.DataFrame(
+            {"statistic": [float(chi2)], "chisq_df": [float(dof)], "p_value": [float(pval)]}
+        )
 
     if expl is None:
-        col = data[resp].drop_nulls()
+        if p is None:
+            inform(
+                "No `p` argument was hypothesized, so the test will assume a null "
+                "hypothesis `p = .5`."
+            )
+        col = sub[resp]
         n = col.len()
         x = int((col == success).sum())
         phat = x / n
@@ -132,13 +270,10 @@ def prop_test(
         diff = phat - p0
         cc = min(0.5 / n, abs(diff)) if correct else 0.0
         zstat = np.sign(diff) * (abs(diff) - cc) / np.sqrt(p0 * (1 - p0) / n)
-        estimate = phat
-        ci_bounds = _wilson_cc(x, n, conf_level, correct)  # R uses Wilson for one proportion
+        _warn_small_expected([n * p0, n * (1 - p0)])
+        ci_bounds = _wilson_cc(x, n, conf_level, correct, alt)
     else:
-        if order is None:
-            raise ValueError("two-proportion prop_test requires order=(group1, group2)")
-        g1, g2 = order
-        sub = data.select(resp, expl).drop_nulls()
+        g1, g2 = _default_order(sub, expl, order)
         a = sub.filter(pl.col(expl) == g1)[resp]
         b = sub.filter(pl.col(expl) == g2)[resp]
         xa, xb = int((a == success).sum()), int((b == success).sum())
@@ -148,27 +283,35 @@ def prop_test(
         ppool = (xa + xb) / (na + nb)
         cc = min(0.5 * (1 / na + 1 / nb), abs(diff)) if correct else 0.0
         zstat = np.sign(diff) * (abs(diff) - cc) / np.sqrt(ppool * (1 - ppool) * (1 / na + 1 / nb))
+        _warn_small_expected([na * ppool, na * (1 - ppool), nb * ppool, nb * (1 - ppool)])
         se_est = np.sqrt(pa * (1 - pa) / na + pb * (1 - pb) / nb)
-        estimate = diff
-        crit = float(stats.norm.ppf(1 - (1 - conf_level) / 2))
-        half = crit * se_est + cc  # R's prop.test widens the 2-sample diff CI by the correction
-        ci_bounds = (diff - half, diff + half)
+        yates = cc  # R: YATES * sum(1/n), with YATES = min(0.5, |DELTA| / sum(1/n))
+        if alt == "two-sided":
+            crit = float(stats.norm.ppf((1 + conf_level) / 2))
+            ci_bounds = (
+                max(diff - crit * se_est - yates, -1.0),
+                min(diff + crit * se_est + yates, 1.0),
+            )
+        else:
+            crit = float(stats.norm.ppf(conf_level))
+            if alt == "greater":
+                ci_bounds = (max(diff - crit * se_est - yates, -1.0), 1.0)
+            else:
+                ci_bounds = (-1.0, min(diff + crit * se_est + yates, 1.0))
 
-    if alternative in _GREATER:
+    if alt == "greater":
         pval = float(stats.norm.sf(zstat))
-    elif alternative in _LESS:
+    elif alt == "less":
         pval = float(stats.norm.cdf(zstat))
     else:
         pval = float(2 * stats.norm.sf(abs(zstat)))
 
-    statistic = float(zstat) if z else float(zstat**2)
-    out = {"statistic": [statistic]}
+    out = {"statistic": [float(zstat) if z else float(zstat**2)]}
     if not z:
-        out["chisq_df"] = [1]
+        out["chisq_df"] = [1.0]
     out["p_value"] = [pval]
-    out["estimate"] = [float(estimate)]
-    out["alternative"] = [alternative]
-    if conf_int:
+    out["alternative"] = [label]
+    if conf_int and p is None:
         out["lower_ci"] = [float(ci_bounds[0])]
         out["upper_ci"] = [float(ci_bounds[1])]
     return pl.DataFrame(out)
@@ -181,53 +324,64 @@ def chisq_test(
     response: str | None = None,
     explanatory: str | None = None,
     p: dict | None = None,
-    correct: bool = False,
+    correct: bool = True,
 ) -> pl.DataFrame:
-    """Tidy chi-squared test.
+    """Tidy chi-squared test, as R ``infer::chisq_test()`` (R's ``chisq.test``).
 
     With an explanatory variable, this is a **test of independence**. With only a
     response and a ``p={level: probability, ...}`` mapping, it is a **goodness-of-fit**
     test against those hypothesized proportions. Returns ``statistic``,
     ``chisq_df``, ``p_value``.
 
-    ``correct`` applies Yates' continuity correction to the test of independence.
-    It defaults to ``False`` — the uncorrected Pearson statistic, matching
-    moderndive 0.1.0 and the simulation-based ``calculate(stat="Chisq")``. Pass
-    ``correct=True`` to match R's ``chisq.test``/``prop_test`` default; like R, the
-    correction only affects 2x2 tables (one degree of freedom) and never the
-    goodness-of-fit case.
+    ``correct`` applies Yates' continuity correction to a 2x2 table, on by
+    default as in R's ``chisq.test``; it never affects larger tables or the
+    goodness-of-fit case. Levels with no observations are left out. (R keeps
+    them in the table, which makes the statistic ``NaN``.)
     """
     from scipy import stats
 
+    data = _frame(data)
     resp, expl = _resolve(formula, response, explanatory)
+    cols = [resp] if expl is None else [resp, expl]
+    sub = data.select(cols).drop_nulls()
+    for col, role in ((resp, "response"), (expl, "explanatory")):
+        if col is not None and sub.schema[col].is_numeric():
+            raise ValueError(
+                f"The {role} variable of `{col}` is not appropriate since the {role} "
+                "variable is expected to be categorical."
+            )
     if expl is None:
         if p is None:
             raise ValueError(
                 "chisq_test needs either an explanatory variable (test of independence) "
                 "or p={level: probability, ...} (goodness-of-fit)."
             )
-        counts = data.select(resp).drop_nulls()[resp].value_counts()
+        counts = sub[resp].value_counts()
         observed = {row[resp]: row["count"] for row in counts.iter_rows(named=True)}
         total = sum(observed.values())
         levels = list(p.keys())
         f_obs = [observed.get(lvl, 0) for lvl in levels]
         f_exp = [total * p[lvl] for lvl in levels]
+        _warn_small_expected(f_exp)
         chi2, pval = stats.chisquare(f_obs, f_exp)
         return pl.DataFrame(
-            {"statistic": [float(chi2)], "chisq_df": [len(levels) - 1], "p_value": [float(pval)]}
+            {
+                "statistic": [float(chi2)],
+                "chisq_df": [float(len(levels) - 1)],
+                "p_value": [float(pval)],
+            }
         )
-    sub = data.select(resp, expl).drop_nulls()
-    table = sub.to_pandas().pivot_table(index=resp, columns=expl, aggfunc="size", fill_value=0)
-    chi2, pval, dof, _ = stats.chi2_contingency(table.to_numpy(), correction=correct)
+    r_levels, c_levels = _levels(sub[resp]), _levels(sub[expl])
+    table = np.array(
+        [[int(((sub[resp] == r) & (sub[expl] == c)).sum()) for c in c_levels] for r in r_levels]
+    )
+    chi2, pval, dof, expected = stats.chi2_contingency(table, correction=correct)
+    _warn_small_expected(expected)
     return pl.DataFrame(
-        {"statistic": [float(chi2)], "chisq_df": [int(dof)], "p_value": [float(pval)]}
+        {"statistic": [float(chi2)], "chisq_df": [float(dof)], "p_value": [float(pval)]}
     )
 
 
 def chisq_stat(data: pl.DataFrame, **kwargs) -> float:
     """The chi-squared statistic only (see :func:`chisq_test`)."""
     return float(chisq_test(data, **kwargs)["statistic"][0])
-
-
-_GREATER = {"greater", "right"}
-_LESS = {"less", "left"}

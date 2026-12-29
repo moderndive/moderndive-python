@@ -99,7 +99,10 @@ _REGISTRY: dict[str, str] = {
     "ipf_lifts": "International Powerlifting Federation meet results.",
     "avocados": "Weekly US Hass avocado prices and volumes by region.",
     # Traffic and demographics
-    "DD_vs_SB": "Dunkin' Donuts vs. Starbucks shop counts by US county.",
+    "DD_vs_SB": (
+        "Dunkin' Donuts and Starbucks shop counts in 1,024 eastern Massachusetts "
+        "census tracts, 2016 (two rows per tract)."
+    ),
     "ma_traffic_2020_vs_2019": "Massachusetts traffic change, 2020 vs. 2019.",
     "mass_traffic_2020": "Massachusetts traffic-volume and crash counts, 2020.",
     # End-of-chapter exercises (R companion packages)

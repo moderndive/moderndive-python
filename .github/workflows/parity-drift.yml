@@ -1,8 +1,9 @@
 name: Parity drift
 
 # Detects when the upstream R packages (moderndive, infer) change in a way the
-# Python port hasn't caught up with — a version bump, an added/removed export, or
-# a dataset whose dimensions/columns changed — and opens (or comments on) an issue.
+# Python port hasn't caught up with — a version bump, an added/removed export, a
+# dataset whose dimensions/columns changed, or a changed data value or factor
+# level order — and opens (or comments on) an issue.
 on:
   schedule:
     # Off the top-of-hour peak: the 0 6 * * * slot is the most congested on
@@ -76,8 +77,13 @@ jobs:
           set +e
           uv run python tools/check_parity.py upstream.json | tee report.md
           code=${PIPESTATUS[0]}
+          # Values and factor levels too, not only names and dimensions.
+          Rscript tools/export_r_values.R r_values > /dev/null
+          echo >> report.md
+          uv run python tools/check_data_values.py r_values | tee -a report.md
+          values=${PIPESTATUS[0]}
           set -e
-          if [ "$code" -ne 0 ]; then echo "drift=1" >> "$GITHUB_OUTPUT"; else echo "drift=0" >> "$GITHUB_OUTPUT"; fi
+          if [ "$code" -ne 0 ] || [ "$values" -ne 0 ]; then echo "drift=1" >> "$GITHUB_OUTPUT"; else echo "drift=0" >> "$GITHUB_OUTPUT"; fi
 
       - name: Open or update a drift issue
         if: steps.check.outputs.drift == '1'

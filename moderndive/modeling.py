@@ -51,23 +51,195 @@ def _is_glm(model) -> bool:
     return hasattr(model, "family")
 
 
-def _clean_term(term: str) -> str:
-    """Turn patsy term labels into the tidy names moderndive uses.
+def _clean_term(term: str, delim: str = "-") -> str:
+    """Turn patsy term labels into the names R moderndive uses.
+
+    R's ``get_regression_table()`` joins a factor's name and level with ``-``;
+    R ``infer``'s ``fit()`` joins them with nothing (pass ``delim=""``). A
+    logical predictor is not a factor in R, so it keeps R's ``TRUE`` suffix.
 
     Examples:
         ``Intercept`` / ``const``             -> ``intercept``
-        ``income[T.Lower middle income]``     -> ``income: Lower middle income``
-        ``life_exp:income[T.High income]``    -> ``life_exp:income: High income``
-        ``C(income, levels=[...])[T.High income]`` -> ``income: High income``
+        ``income[T.Lower middle income]``     -> ``income-Lower middle income``
+        ``life_exp:income[T.High income]``    -> ``life_exp:income-High income``
+        ``C(income, levels=[...])[T.High income]`` -> ``income-High income``
+        ``smoker[T.True]``                    -> ``smokerTRUE``
     """
     if term == "const":  # the constant column from sm.add_constant (array API)
         return "intercept"
     term = term.replace("Intercept", "intercept")
     # Drop any C(col, ...) wrapper down to just the column name.
     term = re.sub(r"C\(\s*([A-Za-z_]\w*)[^)]*\)", r"\1", term)
-    # Turn a categorical level marker [T.level] into ": level".
-    term = re.sub(r"\[T\.(.*?)\]", r": \1", term)
-    return term
+    term = term.replace("[T.True]", "TRUE")
+    # Turn a categorical level marker [T.level] into "<delim>level".
+    return re.sub(r"\[T\.(.*?)\]", lambda m: f"{delim}{m.group(1)}", term)
+
+
+def _r_column_order(model) -> list[int] | None:
+    """Positions of the coefficients in R's order, or ``None`` to keep them.
+
+    patsy puts terms with only categorical factors before numeric ones; R's
+    ``terms()`` keeps the formula order, with main effects before two-way
+    interactions and so on. The intercept stays first.
+    """
+    if not _has_formula_frame(model):
+        return None
+    design = getattr(model.model.data, "design_info", None)
+    if design is None:  # pragma: no cover - formula fits always carry it
+        return None
+    from patsy import ModelDesc
+
+    rhs = ModelDesc.from_formula(model.model.formula).rhs_termlist
+    position = {term: i for i, term in enumerate(rhs)}
+    ordered = sorted(
+        design.term_slices.items(),
+        key=lambda kv: (len(kv[0].factors), position.get(kv[0], len(rhs))),
+    )
+    return [i for _, sl in ordered for i in range(sl.start, sl.stop)]
+
+
+def _fmm_spline(x: np.ndarray, y: np.ndarray, n_out: int) -> tuple[np.ndarray, np.ndarray]:
+    """R's ``spline(x, y, n = n_out)`` with its default ``method = "fmm"``.
+
+    A port of ``fmm_spline()`` and ``spline_eval()`` in R's
+    ``src/library/stats/src/splines.c`` (Forsythe, Malcolm and Moler: the end
+    conditions match a cubic through the four end points). ``x`` must be
+    strictly increasing.
+    """
+    n = x.size
+    xout = np.linspace(x[0], x[-1], n_out)
+    if n < 3:
+        slope = (y[1] - y[0]) / (x[1] - x[0])
+        return xout, y[0] + slope * (xout - x[0])
+    b = np.zeros(n)
+    c = np.zeros(n)
+    d = np.zeros(n)
+    d[0] = x[1] - x[0]
+    c[1] = (y[1] - y[0]) / d[0]
+    for i in range(1, n - 1):
+        d[i] = x[i + 1] - x[i]
+        b[i] = 2.0 * (d[i - 1] + d[i])
+        c[i + 1] = (y[i + 1] - y[i]) / d[i]
+        c[i] = c[i + 1] - c[i]
+    b[0] = -d[0]
+    b[n - 1] = -d[n - 2]
+    c[0] = c[n - 1] = 0.0
+    if n > 3:
+        c[0] = c[2] / (x[3] - x[1]) - c[1] / (x[2] - x[0])
+        c[n - 1] = c[n - 2] / (x[n - 1] - x[n - 3]) - c[n - 3] / (x[n - 2] - x[n - 4])
+        c[0] = c[0] * d[0] * d[0] / (x[3] - x[0])
+        c[n - 1] = -c[n - 1] * d[n - 2] * d[n - 2] / (x[n - 1] - x[n - 4])
+    for i in range(1, n):
+        t = d[i - 1] / b[i - 1]
+        b[i] = b[i] - t * d[i - 1]
+        c[i] = c[i] - t * c[i - 1]
+    c[n - 1] = c[n - 1] / b[n - 1]
+    for i in range(n - 2, -1, -1):
+        c[i] = (c[i] - d[i] * c[i + 1]) / b[i]
+    b[n - 1] = (y[n - 1] - y[n - 2]) / d[n - 2] + d[n - 2] * (c[n - 2] + 2.0 * c[n - 1])
+    for i in range(n - 1):
+        b[i] = (y[i + 1] - y[i]) / d[i] - d[i] * (c[i + 1] + 2.0 * c[i])
+        d[i] = (c[i + 1] - c[i]) / d[i]
+        c[i] = 3.0 * c[i]
+    c[n - 1] = 3.0 * c[n - 1]
+    d[n - 1] = d[n - 2]
+    idx = np.clip(np.searchsorted(x, xout, side="right") - 1, 0, n - 1)
+    dx = xout - x[idx]
+    return xout, y[idx] + dx * (b[idx] + dx * (c[idx] + dx * d[idx]))
+
+
+def _approx(x: np.ndarray, y: np.ndarray, xout: np.ndarray) -> np.ndarray:
+    """R's ``approx(x, y, xout)``: linear, ties averaged, NA outside the range."""
+    order = np.argsort(x, kind="stable")
+    xs, ys = x[order], y[order]
+    ux, inv = np.unique(xs, return_inverse=True)
+    uy = np.bincount(inv, weights=ys) / np.bincount(inv)
+    out = np.interp(xout, ux, uy)
+    out[(xout < ux[0]) | (xout > ux[-1])] = np.nan
+    return out
+
+
+def _profile_conf_int(model, level: float) -> np.ndarray:
+    """Profile-likelihood intervals for a GLM, as R's ``confint()`` gives them.
+
+    A port of R's ``stats:::profile.glm`` and ``stats:::confint.profile.glm``.
+    For each coefficient, R steps away from the estimate in steps of
+    ``zmax / 5`` standard errors (at most 9 steps a side, ``alpha = (1 - level)
+    / 4``), refits the model with that coefficient fixed, and records the signed
+    root of the deviance increase over the dispersion. It then fits R's "fmm"
+    spline through those points and reads off where it crosses
+    ``qnorm((1 ± level) / 2)`` by linear interpolation. Doing the same steps
+    gives R's numbers, not only the exact crossing (they differ in the fifth
+    decimal place).
+    """
+    import statsmodels.api as sm
+    from scipy.stats import chi2, f
+
+    glm = model.model
+    exog = np.asarray(glm.exog, dtype=float)
+    endog = np.asarray(glm.endog, dtype=float)
+    offset = getattr(glm, "offset", None)
+    base_offset = np.zeros_like(endog) if offset is None else np.asarray(offset, dtype=float)
+    weights = getattr(glm, "freq_weights", None)
+    params = np.asarray(model.params, dtype=float)
+    bse = np.asarray(model.bse, dtype=float)
+    dev0 = float(model.deviance)
+    dispersion = float(model.scale)
+    n_obs, n_par = exog.shape
+    alpha = (1 - level) / 4
+    fam = glm.family
+    if _fixed_dispersion(model):
+        zmax = float(np.sqrt(chi2.ppf(1 - alpha, 1)))
+    else:
+        zmax = float(np.sqrt(f.ppf(1 - alpha, 1, n_obs - n_par)))
+    step_size = zmax / 5
+    a = (1 - level) / 2
+    cutoff = np.array([_norm_ppf(a), _norm_ppf(1 - a)])
+    out = np.full((n_par, 2), np.nan)
+    for j in range(n_par):
+        others = np.delete(exog, j, axis=1)
+        zs = [0.0]
+        bs = [params[j]]
+        for sgn in (-1, 1):
+            step, z = 0, 0.0
+            while (step := step + 1) < 10 and abs(z) < zmax:
+                bi = params[j] + sgn * step * step_size * bse[j]
+                off = base_offset + bi * exog[:, j]
+                if others.shape[1] == 0:
+                    dev = float(fam.deviance(endog, fam.link.inverse(off), freq_weights=weights))
+                else:
+                    dev = float(
+                        sm.GLM(endog, others, family=fam, offset=off, freq_weights=weights)
+                        .fit()
+                        .deviance
+                    )
+                z = sgn * np.sqrt(max((dev - dev0) / dispersion, 0.0))
+                zs.append(z)
+                bs.append(bi)
+        order = np.argsort(zs, kind="stable")
+        bvals, zvals = np.asarray(bs)[order], np.asarray(zs)[order]
+        # spline() sorts by x and averages tied x values
+        ux, inv = np.unique(bvals, return_inverse=True)
+        uz = np.bincount(inv, weights=zvals) / np.bincount(inv)
+        sx, sy = _fmm_spline(ux, uz, 3 * ux.size)
+        out[j] = _approx(sy, sx, cutoff)
+    return out
+
+
+def _fixed_dispersion(model) -> bool:
+    """Whether the GLM family fixes the dispersion at 1, as R's ``summary.glm``."""
+    import statsmodels.api as sm
+
+    fam = model.model.family
+    return isinstance(
+        fam, (sm.families.Binomial, sm.families.Poisson, sm.families.NegativeBinomial)
+    )
+
+
+def _norm_ppf(q: float) -> float:
+    from scipy.stats import norm
+
+    return float(norm.ppf(q))
 
 
 def _term_names(model) -> list[str]:
@@ -145,30 +317,45 @@ def get_regression_table(
     For GLMs with a log or logit link, pass ``exponentiate=True`` to report the
     coefficient estimate and its confidence interval as rate / odds ratios
     (``std_error``, ``statistic``, and ``p_value`` stay on the model's link scale,
-    matching ``broom::tidy``).
+    matching ``broom::tidy``). GLM intervals are profile-likelihood intervals,
+    as R's ``confint()`` gives them; OLS intervals use the t distribution.
 
-    By default, categorical-predictor terms are prettified (e.g.
-    ``income[T.High income]`` → ``income: High income``). Pass
+    As in R, terms follow the formula order (main effects first, then
+    interactions), and categorical-predictor terms join the variable and level
+    with ``-`` (e.g. ``income[T.High income]`` → ``income-High income``). Pass
     ``default_categorical_levels=True`` to keep the raw statsmodels term names.
     """
     _check_model(model)
-    conf = np.asarray(model.conf_int(alpha=1 - conf_level), dtype=float)
+    if _is_glm(model):
+        conf = _profile_conf_int(model, conf_level)
+    else:
+        conf = np.asarray(model.conf_int(alpha=1 - conf_level), dtype=float)
     estimate = np.asarray(model.params, dtype=float)
     lower, upper = conf[:, 0], conf[:, 1]
     if exponentiate:
         estimate, lower, upper = np.exp(estimate), np.exp(lower), np.exp(upper)
     name_fn = _intercept_only_term if default_categorical_levels else _clean_term
+    p_value = np.asarray(model.pvalues, dtype=float)
+    if _is_glm(model) and not _fixed_dispersion(model):
+        # R's summary.glm uses a t test on the residual df when the dispersion
+        # is estimated (gaussian, Gamma, inverse gaussian, quasi families).
+        from scipy.stats import t as t_dist
+
+        p_value = 2 * t_dist.sf(np.abs(np.asarray(model.tvalues, dtype=float)), model.df_resid)
     table = pl.DataFrame(
         {
             "term": [name_fn(t) for t in _term_names(model)],
             "estimate": estimate,
             "std_error": np.asarray(model.bse, dtype=float),
             "statistic": np.asarray(model.tvalues, dtype=float),
-            "p_value": np.asarray(model.pvalues, dtype=float),
+            "p_value": p_value,
             "lower_ci": lower,
             "upper_ci": upper,
         }
     )
+    order = _r_column_order(model)
+    if order is not None:
+        table = table[order]
     numeric = [c for c in table.columns if c != "term"]
     return table.with_columns(pl.col(numeric).round(digits))
 
@@ -315,13 +502,14 @@ def get_regression_summaries(model, digits: int = 3) -> pl.DataFrame:
     For an **OLS** model: ``r_squared``, ``adj_r_squared``, ``mse``, ``rmse``,
     ``sigma``, ``statistic`` (overall F), ``p_value``, ``df``, ``nobs``.
 
-    For a **GLM** (no R² applies): ``mse``, ``rmse``, ``deviance``,
-    ``null_deviance``, ``aic``, ``bic``, ``log_lik``, ``df_residual``,
-    ``df_null``, ``nobs``. ``mse``/``rmse`` use response-scale residuals.
+    For a **GLM** (no R² applies), in R's order: ``mse``, ``rmse``,
+    ``null_deviance``, ``df_null``, ``log_lik``, ``aic``, ``bic``, ``deviance``,
+    ``df_residual``, ``nobs``. ``mse``/``rmse`` use response-scale residuals.
 
     ``mse`` is the mean squared residual using ``n`` in the denominator (so
     ``rmse = sqrt(mse)``); for OLS ``sigma`` is the residual standard error
-    using ``n - p`` — matching the R package.
+    using ``n - p`` — matching the R package. As in R, ``digits`` rounds every
+    column except ``mse`` and ``rmse``.
     """
     _check_model(model)
     nobs = int(model.nobs)
@@ -333,13 +521,13 @@ def get_regression_summaries(model, digits: int = 3) -> pl.DataFrame:
             {
                 "mse": [mse],
                 "rmse": [float(np.sqrt(mse))],
-                "deviance": [float(model.deviance)],
                 "null_deviance": [float(model.null_deviance)],
+                "df_null": [nobs - 1],
+                "log_lik": [float(model.llf)],
                 "aic": [float(model.aic)],
                 "bic": [float(model.bic_llf)],
-                "log_lik": [float(model.llf)],
+                "deviance": [float(model.deviance)],
                 "df_residual": [int(model.df_resid)],
-                "df_null": [nobs - 1],
                 "nobs": [nobs],
             }
         )
@@ -358,62 +546,101 @@ def get_regression_summaries(model, digits: int = 3) -> pl.DataFrame:
                 "nobs": [nobs],
             }
         )
-    float_cols = [c for c, dt in table.schema.items() if dt.is_float()]
+    float_cols = [c for c, dt in table.schema.items() if dt.is_float() and c not in ("mse", "rmse")]
     return table.with_columns(pl.col(float_cols).round(digits))
+
+
+def _summary_type(dtype) -> str | None:
+    """R ``tidy_summary()``'s ``type`` for a column, or ``None`` to leave it out."""
+    if dtype.is_numeric():
+        return "numeric"
+    if isinstance(dtype, pl.Enum | pl.Categorical):
+        return "factor"
+    if dtype == pl.Utf8:
+        return "character"
+    if dtype == pl.Boolean:
+        return "logical"
+    return None  # dates and other types: R leaves them out
+
+
+def _level_counts(series: pl.Series) -> list[tuple[str | None, int]]:
+    """Counts per level in R's ``dplyr::count()`` order (factor order, then NA)."""
+    counts = series.value_counts()
+    name = series.name
+    lookup = {row[name]: row["count"] for row in counts.iter_rows(named=True)}
+    if isinstance(series.dtype, pl.Enum):
+        levels = list(series.dtype.categories)
+        keys = [lv for lv in levels if lv in lookup]
+    else:
+        keys = sorted(k for k in lookup if k is not None)
+    if None in lookup:
+        keys.append(None)
+    return [
+        (None if k is None else str(k).upper() if isinstance(k, bool) else str(k), lookup[k])
+        for k in keys
+    ]
 
 
 def tidy_summary(
     data,
     columns: list[str] | None = None,
-    digits: int = 3,
-    interpolation: str = "nearest",
+    digits: int | None = None,
+    interpolation: str = "linear",
 ) -> pl.DataFrame:
     """Per-variable summary statistics for the selected columns.
 
-    Mirrors the R ``moderndive::tidy_summary`` column layout:
-    ``column, n, group, type, min, Q1, mean, median, Q3, max, sd``.
-    Numeric columns get the five-number summary + mean/sd; non-numeric columns
-    report ``n`` and ``type`` with the numeric fields left null.
+    Mirrors R ``moderndive::tidy_summary()``: columns ``column, n, group, type,
+    min, Q1, mean, median, Q3, max, sd``. Numeric columns come first, one row
+    each, with the five-number summary, mean, and sd. Then each categorical
+    column (``type`` ``"factor"`` for an Enum or Categorical, ``"character"``
+    for text, ``"logical"`` for booleans) gives one row per level, with the
+    level in ``group`` and its count in ``n``. Columns of other types, such as
+    dates, are left out, as in R.
 
-    ``interpolation`` selects how ``Q1``/``Q3`` are computed when a quartile falls
-    between two observations. The default ``"nearest"`` matches moderndive 0.1.0
-    (polars' default). Pass ``interpolation="linear"`` for R's ``quantile()`` type
-    7 — also NumPy's default and the quartiles drawn by Plotly/ggplot2 boxplots —
-    or any other polars quantile method.
+    The quartiles use R's ``quantile()`` type 7 (``interpolation="linear"``);
+    pass any other polars quantile method to change that. ``digits`` rounds the
+    numeric results; the default ``None`` leaves them unrounded, as R does.
+    Missing values are dropped before the numeric summaries are computed
+    (in R, pass ``na.rm = TRUE`` for that).
     """
     df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    if df.height == 0:
+        raise ValueError("The input `data` must have at least one row.")
     columns = columns or df.columns
 
-    rows = []
+    def _r(x: float) -> float:
+        return x if digits is None else round(x, digits)
+
+    numeric_rows, categorical_rows = [], []
     for col in columns:
         series = df[col]
-        is_num = series.dtype.is_numeric()
-        n = int(series.len() - series.null_count())
-        row = {
-            "column": col,
-            "n": n,
-            "group": None,
-            "type": "numeric" if is_num else "categorical",
-            "min": None,
-            "Q1": None,
-            "mean": None,
-            "median": None,
-            "Q3": None,
-            "max": None,
-            "sd": None,
-        }
-        if is_num:
-            s = series.drop_nulls()
-            row.update(
-                min=round(float(s.min()), digits),
-                Q1=round(float(s.quantile(0.25, interpolation=interpolation)), digits),
-                mean=round(float(s.mean()), digits),
-                median=round(float(s.median()), digits),
-                Q3=round(float(s.quantile(0.75, interpolation=interpolation)), digits),
-                max=round(float(s.max()), digits),
-                sd=round(float(s.std()), digits),
+        kind = _summary_type(series.dtype)
+        if kind is None:
+            continue
+        empty = {k: None for k in ("min", "Q1", "mean", "median", "Q3", "max", "sd")}
+        if kind == "numeric":
+            s = series.drop_nulls().cast(pl.Float64)
+            numeric_rows.append(
+                {
+                    "column": col,
+                    "n": int(s.len()),
+                    "group": None,
+                    "type": kind,
+                    "min": _r(float(s.min())),
+                    "Q1": _r(float(s.quantile(0.25, interpolation=interpolation))),
+                    "mean": _r(float(s.mean())),
+                    "median": _r(float(s.median())),
+                    "Q3": _r(float(s.quantile(0.75, interpolation=interpolation))),
+                    "max": _r(float(s.max())),
+                    "sd": _r(float(s.std())),
+                }
             )
-        rows.append(row)
+            continue
+        for level, count in _level_counts(series):
+            categorical_rows.append(
+                {"column": col, "n": count, "group": level, "type": kind, **empty}
+            )
+    rows = numeric_rows + categorical_rows
 
     schema = {
         "column": pl.Utf8,

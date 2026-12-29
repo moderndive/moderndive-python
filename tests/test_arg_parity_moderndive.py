@@ -140,7 +140,7 @@ def test_default_categorical_levels(houses):
     model = smf.ols("life_expectancy_2022 ~ gdp_per_capita + C(continent)", data=un).fit()
     pretty = get_regression_table(model)["term"].to_list()
     raw = get_regression_table(model, default_categorical_levels=True)["term"].to_list()
-    assert any(t.startswith("continent: ") for t in pretty)
+    assert any(t.startswith("continent-") for t in pretty)  # R: "continent-Asia"
     assert any("C(continent)[T." in t for t in raw)
     # intercept is mapped in both
     assert "intercept" in pretty and "intercept" in raw

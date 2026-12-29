@@ -136,19 +136,37 @@ def _apply_pyodide_shims():
     import polars as pl
 
     def _read_parquet(source, *args, **kwargs):
+        import pyarrow as pa
         import pyarrow.parquet as pq
 
-        return pl.from_arrow(pq.read_table(source))
+        table = pq.read_table(source)
+        df = pl.from_arrow(table)
+        # Keep R's factor level order: an ordered Arrow dictionary column is a
+        # polars Enum, whatever this polars build makes of it.
+        enums = {
+            f.name: pl.Enum(table.column(f.name).combine_chunks().dictionary.to_pylist())
+            for f in table.schema
+            if pa.types.is_dictionary(f.type) and f.type.ordered
+        }
+        return df.with_columns(
+            [pl.col(c).cast(pl.Utf8).cast(e) for c, e in enums.items() if df.schema[c] != e]
+        )
 
     def _scan_parquet(source, *args, **kwargs):
-        import pyarrow.parquet as pq
-
-        return pl.from_arrow(pq.read_table(source)).lazy()
+        return _read_parquet(source).lazy()
 
     def _to_pandas(self, *args, **kwargs):
         import pandas as pd
 
-        return pd.DataFrame(self.to_dict(as_series=False))
+        out = pd.DataFrame(self.to_dict(as_series=False))
+        # An Enum becomes an ordered pandas Categorical with the same category
+        # order, as polars' own to_pandas() gives (patsy uses it for baselines).
+        for name, dtype in self.schema.items():
+            if isinstance(dtype, pl.Enum):
+                out[name] = pd.Categorical(
+                    out[name], categories=dtype.categories.to_list(), ordered=True
+                )
+        return out
 
     pl.read_parquet = _read_parquet
     pl.scan_parquet = _scan_parquet

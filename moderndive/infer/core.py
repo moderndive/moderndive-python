@@ -26,6 +26,7 @@ method, the pipeline entry point is the module-level :func:`specify` function:
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,6 +34,103 @@ import polars as pl
 
 from . import resample as _resample
 from . import statistics as _stats
+
+# Statistics that compare two groups, so they need `order` (R infer's check_order()).
+_ORDER_STATS = frozenset(
+    {
+        "diff in means",
+        "diff in medians",
+        "diff in props",
+        "ratio of means",
+        "ratio of props",
+        "odds ratio",
+    }
+)
+
+
+def _levels(series) -> list:
+    """Levels present in a column, in R's order: an Enum's or Categorical's
+    category order, else sorted (R sorts a character column's values)."""
+    if not isinstance(series, pl.Series):
+        series = pl.Series(series)
+    present = series.drop_nulls().unique().to_list()
+    if isinstance(series.dtype, pl.Enum | pl.Categorical):
+        cats = (
+            list(series.dtype.categories)
+            if isinstance(series.dtype, pl.Enum)
+            else series.cat.get_categories().to_list()
+        )
+        return [c for c in cats if c in present]
+    return sorted(present)
+
+
+def _check_order(spec: Specification, stat, order):
+    """Resolve and check ``order`` the way R infer's ``check_order()`` does.
+
+    A two-group statistic without ``order`` uses the explanatory variable's
+    levels in their order, with R's warning. ``order`` on a statistic that does
+    not use it is ignored, with R's warning. A level that is not in the data is
+    an error.
+    """
+    single = spec.explanatory is not None and spec.explanatory in spec.data.columns
+    uses_order = isinstance(stat, str) and single and (stat in _ORDER_STATS or stat in ("t", "z"))
+    if not uses_order:
+        if order is not None and isinstance(stat, str):
+            warnings.warn(
+                "Statistic is not based on a difference or ratio; the `order` argument "
+                "will be ignored. Check the calculate() documentation for details.",
+                UserWarning,
+                stacklevel=4,
+            )
+            return None
+        return order
+    levels = _levels(spec.data[spec.explanatory])
+    if order is None:
+        if len(levels) != 2:
+            raise ValueError(
+                f"stat {stat!r} needs an explanatory variable with two levels; "
+                f"{spec.explanatory!r} has {len(levels)}. Pass order=(level1, level2)."
+            )
+        a, b = (str(levels[0]), str(levels[1]))
+        warnings.warn(
+            "The statistic is based on a difference or ratio; by default, for "
+            f'difference-based statistics, the explanatory variable is subtracted in the order "{a}" - '
+            f'"{b}", or divided in the order "{a}" / "{b}" for ratio-based statistics. To '
+            f'specify this order yourself, supply `order=("{a}", "{b}")` to the calculate() '
+            "function.",
+            UserWarning,
+            stacklevel=4,
+        )
+        return (levels[0], levels[1])
+    order = tuple(order)
+    if len(order) != 2:
+        raise ValueError("`order` is expecting only two entries.")
+    for level in order:
+        if level not in levels:
+            raise ValueError(f"{level} is not a level of the explanatory variable.")
+    return order
+
+
+def _standard_error(spec: Specification, stat, order) -> float | None:
+    """The standard error R infer attaches to an observed statistic (for
+    theory-based intervals): mean, prop, diff in means, diff in props."""
+    if stat not in ("mean", "prop", "diff in means", "diff in props"):
+        return None
+    resp = spec._response_values
+    if stat == "mean":
+        x = resp.astype(float)
+        return float(np.std(x, ddof=1) / np.sqrt(x.size))
+    if stat == "prop":
+        p = float(np.mean(resp == spec.success))
+        return float(np.sqrt(p * (1 - p) / resp.size))
+    expl = spec._explanatory_values
+    groups = [resp[expl == g] for g in order]
+    if stat == "diff in means":
+        return float(np.sqrt(sum(np.var(g.astype(float), ddof=1) / g.size for g in groups)))
+    props = [float(np.mean(g == spec.success)) for g in groups]
+    return float(
+        np.sqrt(sum(abs(p * (1 - p) / g.size) for p, g in zip(props, groups, strict=True)))
+    )
 
 
 def _parse_formula(formula: str) -> tuple[str, str | None]:
@@ -112,6 +210,7 @@ class Specification:
         sigma: float | None = None,
     ) -> ObservedStatistic:
         """Compute the observed statistic (no resampling)."""
+        order = _check_order(self, stat, order)
         value = _stats.compute_statistic(
             self._response_values,
             self._explanatory_values,
@@ -123,28 +222,62 @@ class Specification:
             sigma=sigma,
         )
         label = stat if isinstance(stat, str) else "stat"
-        return ObservedStatistic(value=value, stat=label)
+        return ObservedStatistic(value=value, stat=label, se=_standard_error(self, stat, order))
 
     def assume(self, distribution: str, df: object | None = None):
-        """Set a theoretical sampling distribution (see :func:`assume`)."""
+        """Set a theoretical sampling distribution for these variables (see :func:`assume`)."""
         from .theoretical import assume as _assume
 
-        return _assume(distribution, df=df)
+        return _assume(self, distribution, df=df)
 
     # British-spelling alias (infer parity).
     def hypothesise(self, null: str, *, mu=None, med=None, p=None, sigma=None):
         return self.hypothesize(null, mu=mu, med=med, p=p, sigma=sigma)
 
     def fit(self) -> FitResult:
-        """Fit the observed regression (ordinary least squares) for the formula."""
-        import statsmodels.formula.api as smf
+        """Fit the observed model, as R infer's ``fit()`` does (see :func:`_fit_model`)."""
+        return FitResult(data=_fit_model(self, self.data))
 
-        from ..modeling import _clean_term
 
-        model = smf.ols(self._full_formula(), data=self.data.to_pandas()).fit()
-        terms = [_clean_term(t) for t in model.params.index]
-        df = pl.DataFrame({"term": terms, "estimate": model.params.to_numpy()})
-        return FitResult(data=df)
+def _fit_model(spec: Specification, data: pl.DataFrame) -> pl.DataFrame:
+    """One model fit, as R infer's ``fit()`` makes it (``term``, ``estimate``).
+
+    A numeric response gets a linear model. A two-level categorical response
+    gets logistic regression; as in R, the ``success`` level (if given) becomes
+    the reference level, so the model gives the log odds of the other level.
+    Terms follow R's order and R's raw names (``collegedegree``, ``intercept``).
+    """
+    import statsmodels.api as sm
+    import statsmodels.formula.api as smf
+
+    from ..modeling import _clean_term, _r_column_order
+
+    response = spec.response
+    frame = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    series = frame[response]
+    if series.dtype.is_numeric():
+        model = smf.ols(spec._full_formula(), data=frame.to_pandas()).fit()
+    else:
+        levels = _levels(series)
+        if len(levels) > 2:
+            raise ValueError(
+                "infer does not support fitting models for categorical response variables "
+                "with more than two levels."
+            )
+        if spec.success is not None:
+            levels = [spec.success] + [lv for lv in levels if lv != spec.success]
+        coded = (series != levels[0]).cast(pl.Int64)
+        frame = frame.with_columns(coded.alias(response))
+        model = smf.glm(
+            spec._full_formula(), data=frame.to_pandas(), family=sm.families.Binomial()
+        ).fit()
+    terms = [_clean_term(t, delim="") for t in model.params.index]
+    estimates = model.params.to_numpy()
+    order = _r_column_order(model)
+    if order is not None:
+        terms = [terms[i] for i in order]
+        estimates = estimates[order]
+    return pl.DataFrame({"term": terms, "estimate": estimates})
 
 
 @dataclass(frozen=True)
@@ -179,6 +312,16 @@ class Hypothesis:
         """Observed statistic that needs the hypothesized value (e.g. stat='t'/'z')."""
         return self.spec.calculate(stat, order=order, mu=self.mu, p=self.p, sigma=self.sigma)
 
+    def assume(self, distribution: str, df: object | None = None):
+        """Set a theoretical null distribution for these variables (see :func:`assume`)."""
+        from .theoretical import assume as _assume
+
+        return _assume(self, distribution, df=df)
+
+    def fit(self) -> FitResult:
+        """The observed fit (R allows ``hypothesize() |> fit()``; the null is not used)."""
+        return self.spec.fit()
+
 
 @dataclass(frozen=True)
 class GeneratedReplicates:
@@ -201,8 +344,59 @@ class GeneratedReplicates:
     variables: str | None = None
 
     # --- single-variable / two-group statistics ---------------------------
+    def to_frame(self) -> pl.DataFrame:
+        """The resampled data as R's ``generate()`` shows it: ``replicate`` plus
+        the specified variables, one block of rows per replicate.
+
+        Bootstrap rows are drawn with replacement; a permutation shuffles the
+        response (R's default ``variables``) or the variable named in
+        ``variables``; a draw holds the simulated response.
+        """
+        spec = self.spec
+        cols = [spec.response]
+        if spec.explanatory is not None and spec.explanatory in spec.data.columns:
+            cols.append(spec.explanatory)
+        base = spec.data.select(cols)
+        if self.shifted_response is not None:
+            base = base.with_columns(pl.Series(spec.response, self.shifted_response))
+        blocks = []
+        for i, plan in enumerate(self.plans, start=1):
+            if self.type == "bootstrap":
+                block = base[plan.tolist()]
+            elif self.type == "permute" and self.null == "paired independence":
+                block = base.with_columns(pl.Series(spec.response, spec._response_values * plan))
+            elif self.type == "permute":
+                shuffled = self.variables or spec.response
+                block = base.with_columns(base[shuffled].gather(plan))
+            else:  # draw: the plan holds the simulated response
+                if isinstance(self.hyp_p, dict):
+                    values = list(plan)
+                else:
+                    other = [lv for lv in _levels(spec.data[spec.response]) if lv != spec.success]
+                    fill = other[0] if other else None
+                    values = [spec.success if v == spec.success else fill for v in plan]
+                block = pl.DataFrame({spec.response: values})
+            blocks.append(
+                block.with_columns(pl.lit(i, dtype=pl.Int64).alias("replicate")).select(
+                    "replicate", *block.columns
+                )
+            )
+        if not blocks:
+            return base.clear().with_columns(pl.lit(0, dtype=pl.Int64).alias("replicate"))
+        return pl.concat(blocks, how="vertical_relaxed")
+
+    def head(self, n: int = 5) -> pl.DataFrame:
+        return self.to_frame().head(n)
+
+    def _repr_html_(self) -> str:
+        return self.to_frame()._repr_html_()
+
+    def __len__(self) -> int:
+        return self.spec.data.height * len(self.plans)
+
     def calculate(self, stat, *, order: tuple[object, object] | None = None) -> Distribution:
         spec = self.spec
+        order = _check_order(spec, stat, order)
         resp_full = self.shifted_response
         if resp_full is None:
             resp_full = spec._response_values
@@ -253,35 +447,29 @@ class GeneratedReplicates:
 
     # --- multiple regression ---------------------------------------------
     def fit(self) -> FitResult:
-        """Fit OLS on each replicate, returning per-term estimates (long form)."""
-        import statsmodels.formula.api as smf
+        """Fit the model on each replicate, returning per-term estimates (long form).
 
-        from ..modeling import _clean_term
-
+        Each fit is made as :meth:`Specification.fit` makes it (linear, or
+        logistic for a two-level response), with R's term names and order.
+        """
         spec = self.spec
-        formula = spec._full_formula()
         base = spec.data
-        response = spec.response
-
-        rows_replicate, rows_term, rows_estimate = [], [], []
+        frames = []
         for i, plan in enumerate(self.plans, start=1):
             if self.type == "bootstrap":
                 rep_data = base[plan.tolist()]
             elif self.type == "permute":
-                # Shuffle the response column to break association under the null.
-                shuffled = base[response].to_numpy()[plan]
-                rep_data = base.with_columns(pl.Series(response, shuffled))
+                # Shuffle the response (R's default `variables`) to break the association.
+                shuffled = self.variables or spec.response
+                rep_data = base.with_columns(base[shuffled].gather(plan))
             else:
                 raise ValueError("fit() supports type='bootstrap' or 'permute'")
-            model = smf.ols(formula, data=rep_data.to_pandas()).fit()
-            for term, est in zip(model.params.index, model.params.to_numpy(), strict=False):
-                rows_replicate.append(i)
-                rows_term.append(_clean_term(term))
-                rows_estimate.append(float(est))
-
-        df = pl.DataFrame(
-            {"replicate": rows_replicate, "term": rows_term, "estimate": rows_estimate}
-        )
+            frames.append(
+                _fit_model(spec, rep_data).with_columns(
+                    pl.lit(i, dtype=pl.Int64).alias("replicate")
+                )
+            )
+        df = pl.concat(frames).select("replicate", "term", "estimate")
         return FitResult(data=df, null=self.null, type=self.type)
 
 
@@ -373,6 +561,9 @@ class ObservedStatistic:
 
     value: float
     stat: str
+    # The standard error R infer attaches to an observed mean, prop, diff in
+    # means, or diff in props; used by theory-based confidence intervals.
+    se: float | None = None
 
     def __float__(self) -> float:
         return float(self.value)
@@ -463,10 +654,14 @@ class FitResult:
         row = self.data.filter(pl.col("term") == term)
         return float(row["estimate"][0])
 
-    def get_confidence_interval(self, level: float = 0.95) -> pl.DataFrame:
+    def get_confidence_interval(
+        self, level: float = 0.95, type: str | None = None, *, point_estimate=None
+    ) -> pl.DataFrame:
         from .intervals import get_fit_confidence_interval
 
-        return get_fit_confidence_interval(self, level=level)
+        return get_fit_confidence_interval(
+            self, level=level, type=type, point_estimate=point_estimate
+        )
 
     def get_p_value(self, obs_stat: FitResult, direction: str = "two-sided") -> pl.DataFrame:
         from .pvalue import get_fit_p_value

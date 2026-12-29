@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import polars as pl
+from factor_levels import apply_levels
 
 CSV_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/extra_csv")
 OUT_DIR = Path(__file__).resolve().parents[1] / "moderndive/data"
@@ -59,6 +60,7 @@ def _read_csv(name: str) -> pl.DataFrame:
 def _write(df: pl.DataFrame, name: str) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{name}.parquet"
+    df = apply_levels(df, name)  # R factor columns -> Enum, R level order
     df.write_parquet(out, compression="zstd")
     size_kb = out.stat().st_size / 1024
     print(f"{name:30s} {df.height:7d} rows  {df.width:2d} cols  {size_kb:8.1f} KiB")

@@ -63,15 +63,27 @@ def _prepare(data, columns, categorical):
     return pdf, levels
 
 
+def _model_rhs(formula: str, response: str, explanatory: str) -> tuple[str, str]:
+    """Turn a ggplot-style ``"y ~ f(x)"`` into patsy sides on the real columns."""
+    if "~" not in formula:
+        raise ValueError("formula must look like 'y ~ x', e.g. 'y ~ x + I(x**2)'")
+    lhs, rhs = (side.strip() for side in formula.split("~", 1))
+    lhs = re.sub(r"\by\b", f"Q('{response}')", lhs)
+    rhs = re.sub(r"\bx\b", f"Q('{explanatory}')", rhs)
+    return lhs, rhs
+
+
 def _parallel_slopes_bands(
-    pdf, response, explanatory, by, levels, *, level=0.95, n=100, fullrange=False
+    pdf, response, explanatory, by, levels, *, level=0.95, n=100, fullrange=False, formula="y ~ x"
 ):
     """Fitted lines and confidence bands of ``response ~ explanatory + by``.
 
     A port of R moderndive's ``StatParallelSlopes``: one model with a common
     slope and one intercept per level of ``by``; each group's line runs over that
     group's own x range (or the whole x range with ``fullrange=True``) at ``n``
-    points, with a ``level`` confidence band for the mean response.
+    points, with a ``level`` confidence band for the mean response. ``formula``
+    is written in ``y`` and ``x`` as in ggplot2 (``"y ~ x + I(x**2)"`` for a
+    curve); the grouping term is added to it, as R does.
     """
     import numpy as np
     import pandas as pd
@@ -84,10 +96,10 @@ def _parallel_slopes_bands(
             UserWarning,
             stacklevel=3,
         )
-        formula = f"Q('{response}') ~ Q('{explanatory}')"
-    else:
-        formula = f"Q('{response}') ~ Q('{explanatory}') + C(Q('{by}'))"
-    model = smf.ols(formula, data=pdf).fit()
+    lhs, rhs = _model_rhs(formula, response, explanatory)
+    if len(levels) >= 2:
+        rhs = f"{rhs} + C(Q('{by}'))"
+    model = smf.ols(f"{lhs} ~ {rhs}", data=pdf).fit()
     frames = []
     for lvl in levels:
         group = pdf[pdf[by] == lvl]
@@ -126,24 +138,30 @@ def _band_trace(go, x, lower, upper):
 
 def gg_parallel_slopes(
     data,
-    response: str,
-    explanatory: str,
-    by: str,
+    response: str | None = None,
+    explanatory: str | None = None,
+    by: str | None = None,
     *,
     alpha: float = 1.0,
     se: bool = False,
     level: float = 0.95,
     engine: str = "plotly",
+    y: str | None = None,
+    num_x: str | None = None,
+    cat_x: str | None = None,
 ):
     """Scatterplot with a parallel-slopes regression model overlaid.
 
     Fits ``response ~ explanatory + by`` (one common slope, a separate intercept
     per level of ``by``) and draws one fitted line per group over that group's
     range of ``explanatory``, as R ``moderndive::gg_parallel_slopes()`` does.
+    R's argument names also work: ``y`` (response), ``num_x`` (numeric
+    explanatory), and ``cat_x`` (categorical explanatory).
     ``alpha`` sets the point transparency (0–1), useful when points overlap.
     ``se=True`` adds a ``level`` confidence band around each line, as R's
     ``geom_parallel_slopes()`` draws by default.
     """
+    response, explanatory, by = _r_names(response, y, explanatory, num_x, by, cat_x)
     engine = _resolve_engine(engine)
     pdf, levels = _prepare(data, [response, explanatory, by], by)
     bands = _parallel_slopes_bands(pdf, response, explanatory, by, levels, level=level)
@@ -189,6 +207,22 @@ def gg_parallel_slopes(
     )
 
 
+def _r_names(response, y, explanatory, num_x, by, cat_x):
+    """Accept R's ``y``/``num_x``/``cat_x`` names for the three variables."""
+    out = []
+    for py_name, py_val, r_name, r_val in (
+        ("response", response, "y", y),
+        ("explanatory", explanatory, "num_x", num_x),
+        ("by", by, "cat_x", cat_x),
+    ):
+        if py_val is not None and r_val is not None:
+            raise TypeError(f"Pass {py_name}= or {r_name}=, not both.")
+        if py_val is None and r_val is None:
+            raise TypeError(f"Missing the {py_name}= (R: {r_name}=) variable.")
+        out.append(py_val if py_val is not None else r_val)
+    return tuple(out)
+
+
 def geom_parallel_slopes(
     data,
     response: str,
@@ -197,6 +231,7 @@ def geom_parallel_slopes(
     color: str | None = None,
     *,
     se: bool = True,
+    formula: str = "y ~ x",
     level: float = 0.95,
     n: int = 100,
     fullrange: bool = False,
@@ -206,14 +241,24 @@ def geom_parallel_slopes(
     Mirrors R ``moderndive::geom_parallel_slopes()``: one line per level of
     ``by`` over that group's x range (``fullrange=True`` for the whole range),
     evaluated at ``n`` points, with a ``level`` confidence band (``se=True``, the
-    default, in R's gray). Add to a ``ggplot`` with ``+`` (plotnine-only; for a
-    plotly version call :func:`gg_parallel_slopes` with ``engine="plotly"``).
+    default, in R's gray). ``formula`` is written in ``y`` and ``x`` as in R
+    (``"y ~ x + I(x**2)"`` draws parallel curves); the grouping term is added to
+    it. Add to a ``ggplot`` with ``+`` (plotnine-only; for a plotly version call
+    :func:`gg_parallel_slopes` with ``engine="plotly"``).
     """
     from plotnine import aes, geom_line, geom_ribbon
 
     pdf, levels = _prepare(data, [response, explanatory, by], by)
     bands = _parallel_slopes_bands(
-        pdf, response, explanatory, by, levels, level=level, n=n, fullrange=fullrange
+        pdf,
+        response,
+        explanatory,
+        by,
+        levels,
+        level=level,
+        n=n,
+        fullrange=fullrange,
+        formula=formula,
     )
     layers = []
     if se:

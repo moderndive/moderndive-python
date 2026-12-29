@@ -72,10 +72,15 @@ def test_tidy_summary_layout_and_values():
     assert a_row["mean"][0] == pytest.approx(2.5)
     assert a_row["min"][0] == pytest.approx(1.0)
     assert a_row["max"][0] == pytest.approx(4.0)
-    b_row = out.filter(pl.col("column") == "b")
-    assert b_row["type"][0] == "categorical"
-    assert b_row["n"][0] == 4
-    assert b_row["mean"][0] is None
+    # R: one row per level of a categorical column, after the numeric rows.
+    b_rows = out.filter(pl.col("column") == "b")
+    assert b_rows["type"].to_list() == ["character", "character"]
+    assert b_rows["group"].to_list() == ["x", "y"]
+    assert b_rows["n"].to_list() == [2, 2]
+    assert b_rows["mean"][0] is None
+    assert out["column"].to_list() == ["a", "b", "b"]
+    # R's quantile() type 7 and no rounding: Q1 of 1..4 is 1.75
+    assert a_row["Q1"][0] == pytest.approx(1.75)
 
 
 def test_count_missing_counts_and_sorts():

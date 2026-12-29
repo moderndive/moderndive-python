@@ -76,17 +76,27 @@ def rep_slice_sample(
 
 def rep_sample_n(
     data: pl.DataFrame,
-    n: int,
+    size: int | None = None,
     *,
+    n: int | None = None,
     reps: int = 1,
     replace: bool = False,
     prob=None,
     seed: int | None = None,
 ) -> pl.DataFrame:
-    """Take ``reps`` samples of size ``n`` (older moderndive name).
+    """Take ``reps`` samples of ``size`` rows (older moderndive name).
 
-    Like :func:`rep_slice_sample`, but the sample size is always the count ``n``
+    Like :func:`rep_slice_sample`, but the sample size is always a count, given
+    as ``size`` as in R's ``rep_sample_n(tbl, size, ...)`` (``n=`` also works),
     and unequal selection weights are passed as ``prob`` (a column name or a
     sequence), matching the R ``rep_sample_n`` signature.
     """
-    return rep_slice_sample(data, n=n, reps=reps, replace=replace, weight_by=prob, seed=seed)
+    if (size is None) == (n is None):
+        raise ValueError(
+            helpful_error(
+                "Give the sample size once, as size= (R's name) or n=.",
+                "e.g. rep_sample_n(df, size=50, reps=33).",
+            )
+        )
+    count = size if size is not None else n
+    return rep_slice_sample(data, n=count, reps=reps, replace=replace, weight_by=prob, seed=seed)

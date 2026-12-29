@@ -1,0 +1,77 @@
+{
+  "amazon_books": {
+    "hard_paper": ["P", "H"]
+  },
+  "avocados": {
+    "type": ["conventional", "organic"]
+  },
+  "coffee_ratings": {
+    "species": ["Arabica", "Robusta"],
+    "color": ["Blue-Green", "Bluish-Green", "Green", "None"],
+    "unit_of_measurement": ["ft", "m"]
+  },
+  "ev_charging": {
+    "facility_type": ["manufacturing", "office", "research and development", "other"]
+  },
+  "evals": {
+    "gender": ["female", "male"],
+    "ethnicity": ["minority", "not minority"],
+    "language": ["english", "non-english"],
+    "rank": ["teaching", "tenure track", "tenured"],
+    "pic_outfit": ["formal", "not formal"],
+    "pic_color": ["black&white", "color"],
+    "cls_level": ["lower", "upper"]
+  },
+  "gss": {
+    "sex": ["male", "female"],
+    "college": ["no degree", "degree"],
+    "partyid": ["dem", "ind", "rep", "other", "DK"],
+    "income": ["lt $1000", "$1000 to 2999", "$3000 to 3999", "$4000 to 4999", "$5000 to 5999", "$6000 to 6999", "$7000 to 7999", "$8000 to 9999", "$10000 - 14999", "$15000 - 19999", "$20000 - 24999", "$25000 or more"],
+    "class": ["lower class", "working class", "middle class", "upper class", "no class", "DK"],
+    "finrela": ["far below average", "below average", "average", "above average", "far above average", "DK"]
+  },
+  "house_prices": {
+    "condition": ["1", "2", "3", "4", "5"],
+    "grade": ["1", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"],
+    "zipcode": ["98001", "98002", "98003", "98004", "98005", "98006", "98007", "98008", "98010", "98011", "98014", "98019", "98022", "98023", "98024", "98027", "98028", "98029", "98030", "98031", "98032", "98033", "98034", "98038", "98039", "98040", "98042", "98045", "98052", "98053", "98055", "98056", "98058", "98059", "98065", "98070", "98072", "98074", "98075", "98077", "98092", "98102", "98103", "98105", "98106", "98107", "98108", "98109", "98112", "98115", "98116", "98117", "98118", "98119", "98122", "98125", "98126", "98133", "98136", "98144", "98146", "98148", "98155", "98166", "98168", "98177", "98178", "98188", "98198", "98199"]
+  },
+  "ipf_lifts": {
+    "sex": ["F", "M"],
+    "event": ["B", "SB", "SBD"],
+    "equipment": ["Raw", "Single-ply", "Wraps"],
+    "age_class": ["13-15", "16-17", "18-19", "20-23", "24-34", "35-39", "40-44", "45-49", "5-12", "50-54", "55-59", "60-64", "65-69", "70-74", "75-79", "80-999"],
+    "division": ["Heavy", "Juniors", "Light", "Masters 1", "Masters 2", "Masters 3", "Masters 4", "Middle", "Open", "Sub-Juniors", "Super", "SuperHeavy"],
+    "place": ["1", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "2", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "3", "30", "31", "4", "5", "6", "7", "8", "9", "DD", "DQ", "G"],
+    "federation": ["IPF"],
+    "meet_name": ["3rd World University Powerlifting Cup", "48th World Open Championships", "6th World Classic Championships", "Disabled Bench Press World Championships", "Men's World Powerlifting Championships", "Reykjavík International Games", "Student's World Cup", "University Powerlifting Cup", "Women's World Powerlifting Championship", "Women's World Powerlifting Championships", "World Bench Press Championships", "World Classic Bench Press Championships", "World Classic Powerlifting Championships", "World Classic Powerlifting Cup", "World Disabled Bench Press Championships", "World Games", "World Juniors & Sub-Juniors Championships", "World Juniors Powerlifting Championships", "World Masters Bench Press Championships", "World Masters Championships", "World Masters Powerlifting Championships", "World Men's Powerlifting Championship", "World Open Bench Press Championships", "World Open Championships", "World Powerlifting Championships", "World Students Cup", "World Sub-Juniors & Juniors Bench Press Championships", "World Sub-Juniors & Juniors Powerlifting Championships", "World Sub-Juniors Powerlifting Championships", "World University Powerlifting Cup"]
+  },
+  "MA_schools": {
+    "size": ["small", "medium", "large"]
+  },
+  "ma_traffic_2020_vs_2019": {
+    "functional_class": ["Arterial", "Collector", "Freeway & Expressway", "Interstate", "Local Road"]
+  },
+  "mario_kart_auction": {
+    "cond": ["new", "used"],
+    "ship_sp": ["firstClass", "media", "other", "parcel", "priority", "standard", "ups3Day", "upsGround"],
+    "stock_photo": ["no", "yes"]
+  },
+  "mass_traffic_2020": {
+    "county": ["berkshire", "norfolk", "hampden", "hampshire", "essex", "middlesex", "worcester", "plymouth", "franklin", "bristol", "barnstable", "suffolk", "dukes"],
+    "rural_urban": ["U", "R"],
+    "dir": ["2-WAY", "EB", "WB", "1-WAY", "RAMP"],
+    "functional_class": ["Arterial", "Interstate", "Collector", "Local Road", "Freeway & Expressway"]
+  },
+  "promotions": {
+    "decision": ["not", "promoted"],
+    "gender": ["male", "female"]
+  },
+  "promotions_shuffled": {
+    "decision": ["not", "promoted"],
+    "gender": ["male", "female"]
+  },
+  "un_member_states_2024": {
+    "continent": ["Africa", "Asia", "Europe", "North America", "Oceania", "South America"],
+    "income_group_2024": ["Low income", "Lower middle income", "Upper middle income", "High income"]
+  }
+}

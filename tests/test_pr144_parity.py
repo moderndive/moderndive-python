@@ -130,13 +130,13 @@ def test_glm_summaries_shape(glm_model):
     assert out.columns == [
         "mse",
         "rmse",
-        "deviance",
         "null_deviance",
+        "df_null",
+        "log_lik",
         "aic",
         "bic",
-        "log_lik",
+        "deviance",
         "df_residual",
-        "df_null",
         "nobs",
     ]
     # no R^2 columns for a glm

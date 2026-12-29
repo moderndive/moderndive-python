@@ -1,13 +1,14 @@
 """Build bundled Parquet datasets for the moderndive companion package.
 
 Reads the intermediate CSVs exported from the R packages (see
-``ModernDive_book/scripts/export_pilot_data.R``) and writes typed Parquet files
-into ``packages/moderndive/src/moderndive/data/``.
+``tools/export_pilot_data.R``) and writes typed Parquet files into
+``moderndive/data/``. R factor columns become polars Enums in R's level order
+(see ``tools/factor_levels.py``).
 
 Gapminder is sourced from the Python ``gapminder`` package (not exported from R).
 
 Usage:
-    uv run python scripts/build_data.py [CSV_DIR]
+    uv run python tools/build_data.py [CSV_DIR]
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 import polars as pl
+from factor_levels import apply_levels
 
 CSV_DIR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/tmp/pilot_csv")
 OUT_DIR = Path(__file__).resolve().parents[1] / "moderndive/data"
@@ -36,6 +38,7 @@ def _read_csv(name: str) -> pl.DataFrame:
 def _write(df: pl.DataFrame, name: str) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{name}.parquet"
+    df = apply_levels(df, name)  # R factor columns -> Enum, R level order
     df.write_parquet(out, compression="zstd")
     size_kb = out.stat().st_size / 1024
     print(f"{name:30s} {df.height:7d} rows  {df.width:2d} cols  {size_kb:8.1f} KiB")
@@ -81,9 +84,11 @@ def main() -> None:
     for name in from_r:
         _write(_read_csv(name), name)
 
-    # early_january_2023_weather: the R `moderndive` dataset ships with
-    # temp/dewp/humid/pressure entirely NA, so derive it from `weather` (Newark,
-    # first 15 days of January 2023) to get the real, correctly-typed values.
+    # early_january_2023_weather: derived from `weather` (Newark, January 1 to
+    # 15, 2023). R moderndive 0.8.1 and earlier shipped a copy from nycflights23
+    # 0.1.0 with temp/dewp/humid/pressure all NA; the development version
+    # (after 0.8.1) rebuilt it from nycflights23 0.2.0, and this derivation
+    # equals that copy value for value.
     weather = _read_csv("weather")
     ejw = weather.filter(
         (pl.col("origin") == "EWR") & (pl.col("month") == 1) & (pl.col("day") <= 15)

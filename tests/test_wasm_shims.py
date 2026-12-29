@@ -42,6 +42,24 @@ def test_apply_pyodide_shims(tmp_path):
         assert list(pdf.columns) == ["a", "b"]
         assert pdf["a"].tolist() == [1, 2, 3]
 
+        # R factor order survives both the pyarrow read and the dict round-trip
+        gss = md.load_gss()
+        assert gss.schema["partyid"] == pl.Enum(["dem", "ind", "rep", "other", "DK"])
+        cat = gss.to_pandas()["partyid"]
+        assert list(cat.cat.categories) == ["dem", "ind", "rep", "other", "DK"]
+        assert cat.cat.ordered
+        # an ordered Arrow dictionary written without polars' Enum metadata
+        # (as another tool would write it) still reads as an Enum
+        cpath = tmp_path / "c.parquet"
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        table = pa.table({"f": pa.DictionaryArray.from_arrays([0, 1, 0], ["z", "a"], ordered=True)})
+        pq.write_table(table, cpath)
+        read = pl.read_parquet(cpath)
+        assert read.schema["f"] == pl.Enum(["z", "a"])
+        assert pl.scan_parquet(cpath).collect()["f"].to_list() == ["z", "a", "z"]
+
         # plotnine ggplot now renders an embedded-PNG <img> via _repr_html_
         plot = ggplot(pdf, aes(x="a", y="b")) + geom_point()
         html = plot._repr_html_()

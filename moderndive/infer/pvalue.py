@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,14 +11,61 @@ import polars as pl
 if TYPE_CHECKING:
     from .core import Distribution
 
-# Direction aliases accepted by infer.
+# Direction aliases accepted by R infer (its norm_direction()).
 _RIGHT = {"right", "greater"}
 _LEFT = {"left", "less"}
-_BOTH = {"two-sided", "two_sided", "both", "two sided"}
+_BOTH = {"two-sided", "two_sided", "two sided", "two.sided", "both"}
+
+_ZERO_P = (
+    "Please be cautious in reporting a p-value of 0. This result is an approximation "
+    "based on the number of `reps` chosen in the `generate()` step.\n"
+    "  → See the get_p_value() documentation for more information."
+)
+
+
+def normalize_direction(direction: str) -> str:
+    """Map an infer direction alias to ``"left"``, ``"right"``, or ``"both"``."""
+    d = str(direction).lower()
+    if d in _RIGHT:
+        return "right"
+    if d in _LEFT:
+        return "left"
+    if d in _BOTH:
+        return "both"
+    raise ValueError(
+        "The provided value for `direction` is not appropriate. Possible values are "
+        '"less", "greater", "two-sided", "left", "right", "both", "two_sided", '
+        '"two sided", or "two.sided".'
+    )
 
 
 def _as_float(obs_stat) -> float:
     return float(obs_stat)
+
+
+def _simulation_p_value(stats: np.ndarray, obs: float, direction: str) -> float:
+    """R infer's ``simulation_based_p_value()`` for one statistic."""
+    nans = int(np.isnan(stats).sum())
+    if nans == stats.size:
+        raise ValueError("All calculated statistics were `NaN`.")
+    if nans:
+        stats_were = "statistic was" if nans == 1 else "statistics were"
+        raise ValueError(
+            f"{nans} calculated {stats_were} `NaN`. Simulation-based p-values are not "
+            "well-defined for null distributions with non-finite values."
+        )
+    d = normalize_direction(direction)
+    left = float(np.mean(stats <= obs))
+    right = float(np.mean(stats >= obs))
+    if d == "left":
+        p = left
+    elif d == "right":
+        p = right
+    else:
+        p = min(2.0 * min(left, right), 1.0)
+    if abs(p) < 1e-16:
+        warnings.warn(_ZERO_P, UserWarning, stacklevel=4)
+    return p
 
 
 def get_p_value(
@@ -28,45 +76,35 @@ def get_p_value(
     """Return a one-row frame with the simulation-based ``p_value``.
 
     ``direction`` is one of ``right``/``greater``, ``left``/``less``, or
-    ``two-sided``. The two-sided p-value uses infer's convention: twice the
-    smaller one-sided tail proportion, capped at 1.
+    ``two-sided`` (also ``both``, ``two_sided``, ``two sided``, ``two.sided``).
+    The two-sided p-value uses infer's convention: twice the smaller one-sided
+    tail proportion, capped at 1. As in R, a p-value of 0 gives a warning, and a
+    null distribution with ``NaN`` statistics is an error.
     """
-    stats = distribution.stats
-    obs = _as_float(obs_stat)
-    direction = direction.lower()
-
-    if direction in _RIGHT:
-        p = float(np.mean(stats >= obs))
-    elif direction in _LEFT:
-        p = float(np.mean(stats <= obs))
-    elif direction in _BOTH:
-        p_right = float(np.mean(stats >= obs))
-        p_left = float(np.mean(stats <= obs))
-        p = min(1.0, 2.0 * min(p_right, p_left))
-    else:
-        raise ValueError("direction must be 'right'/'greater', 'left'/'less', or 'two-sided'")
+    if hasattr(distribution, "get_confidence_interval") and hasattr(distribution, "theory_tuple"):
+        return distribution.get_p_value(obs_stat, direction)
+    stats = np.asarray(distribution.stats, dtype=float)
+    p = _simulation_p_value(stats, _as_float(obs_stat), direction)
     return pl.DataFrame({"p_value": [p]})
 
 
 def get_fit_p_value(fit, obs_stat, direction: str = "two-sided") -> pl.DataFrame:
     """Per-term simulation p-values: compare a null fit distribution to observed.
 
-    ``obs_stat`` is the observed :class:`FitResult` (one estimate per term).
+    ``obs_stat`` is the observed :class:`FitResult` (one estimate per term). Each
+    term uses the same rule as :func:`get_p_value`, as in R infer. Rows follow
+    the terms sorted by name, as R's ``group_by(term)`` does.
     """
     observed = {row["term"]: row["estimate"] for row in obs_stat.data.iter_rows(named=True)}
-    direction = direction.lower()
+    null_terms = set(fit.data["term"].unique().to_list())
+    if null_terms != set(observed):
+        raise ValueError(
+            "The explanatory variables used to generate the distribution of null fits are "
+            "not the same used to fit the observed data."
+        )
     out_terms, out_p = [], []
-    for term, sub in fit.data.group_by("term"):
-        term = term[0] if isinstance(term, tuple) else term
-        null_vals = sub["estimate"].to_numpy()
-        obs = float(observed[term])
-        if direction in _RIGHT:
-            p = float(np.mean(null_vals >= obs))
-        elif direction in _LEFT:
-            p = float(np.mean(null_vals <= obs))
-        else:
-            center = float(np.mean(null_vals))
-            p = float(np.mean(np.abs(null_vals - center) >= abs(obs - center)))
+    for term in sorted(observed):
+        null_vals = fit.data.filter(pl.col("term") == term)["estimate"].to_numpy()
         out_terms.append(term)
-        out_p.append(p)
-    return pl.DataFrame({"term": out_terms, "p_value": out_p}).sort("term")
+        out_p.append(_simulation_p_value(null_vals.astype(float), float(observed[term]), direction))
+    return pl.DataFrame({"term": out_terms, "p_value": out_p})

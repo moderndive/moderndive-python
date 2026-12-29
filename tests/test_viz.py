@@ -449,7 +449,7 @@ def test_assume_theory_tuples():
     assert md.assume("F", df=(2, 10)).theory_tuple() == ("F", 2.0, 10.0)
     assert md.assume("Chisq", df=3).theory_tuple() == ("Chisq", 3.0, None)
     assert md.assume("z").theory_tuple() == ("z", None, None)
-    with pytest.raises(ValueError, match="unknown theoretical distribution"):
+    with pytest.raises(ValueError, match="must be one of"):
         md.assume("beta").theory_tuple()
     for name, df in (("F", (2, 10)), ("Chisq", 3), ("z", None)):
         p = md.assume(name, df=df).visualize() + shade_p_value(1.5, "right")

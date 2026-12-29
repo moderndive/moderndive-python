@@ -39,7 +39,14 @@ def _as_frame(x):
     return pl.DataFrame(x)
 
 
-def View(x, title: str | None = None):
+def View(
+    x,
+    title: str | None = None,
+    n: int = 1000,
+    full: bool = False,
+    seed: int | None = None,
+    quiet: bool = False,
+):
     """Display a data frame as an interactive table (search, sort, paginate).
 
     In a notebook / Quarto context this renders an interactive table via the
@@ -47,8 +54,28 @@ def View(x, title: str | None = None):
     Without ``itables`` it returns the data frame so it still displays. Accepts a
     polars or pandas DataFrame (or anything coercible to one). ``title`` is shown
     as the table caption.
+
+    As in R ``moderndive::View()``, a frame with more than ``n`` rows (default
+    1,000) shows a random sample of ``n`` rows, kept in their original order,
+    with a message and a caption that say so. ``full=True`` shows every row,
+    ``seed`` makes the sample reproducible, and ``quiet=True`` drops the message.
     """
+    import numpy as np
+
     frame = _as_frame(x)
+    n_rows = len(frame)
+    if not full and n_rows > n:
+        idx = np.sort(np.random.default_rng(seed).choice(n_rows, size=n, replace=False))
+        frame = frame[idx.tolist()] if isinstance(frame, pl.DataFrame) else frame.iloc[idx]
+        if not quiet:
+            inform(
+                f"Showing a random sample of {n:,} of {n_rows:,} rows so the interactive "
+                "table stays fast.",
+                "Use full=True for all rows, n=<number> to resize the sample, "
+                "seed=<number> to make it reproducible, or quiet=True to silence this message.",
+            )
+        sample_note = f" \u2014 random sample of {n:,} of {n_rows:,} rows"
+        title = (title or "Data") + sample_note
     if _itables_available():
         return _render_datatable(frame, title)
     inform(

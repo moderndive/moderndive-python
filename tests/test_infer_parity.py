@@ -127,15 +127,15 @@ def test_t_test_one_sample_tidy_columns():
 
 
 def test_chisq_test_df_and_stat():
-    # Default is the uncorrected Pearson statistic (matches moderndive 0.1.0 and
-    # the simulation-based calculate(stat="Chisq")) — strictly positive here.
+    # Default is Yates' continuity correction on a 2x2 table, as R's chisq.test;
+    # on this weak association R gives X-squared 0, p 1.
     out = chisq_test(_yawn(), formula="yawn ~ group")
     assert out["chisq_df"][0] == 1
-    assert out["statistic"][0] > 0
-    # Opt into Yates' continuity correction (R's chisq.test default); on this weak
-    # 2x2 association the corrected statistic is smaller.
-    corrected = chisq_test(_yawn(), formula="yawn ~ group", correct=True)
-    assert corrected["statistic"][0] < out["statistic"][0]
+    assert out["statistic"][0] == pytest.approx(0.0, abs=1e-12)
+    assert out["p_value"][0] == pytest.approx(1.0)
+    # correct=False gives the Pearson statistic of calculate(stat="Chisq").
+    plain = chisq_test(_yawn(), formula="yawn ~ group", correct=False)
+    assert plain["statistic"][0] > out["statistic"][0]
 
 
 # --- bias-corrected CI ----------------------------------------------------

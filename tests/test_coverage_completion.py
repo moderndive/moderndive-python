@@ -324,8 +324,20 @@ def test_wrapper_t_test_two_sample_and_t_stat():
     out = t_test(movies, formula="rating ~ genre", order=("Action", "Romance"))
     assert "statistic" in out.columns
     assert isinstance(t_stat(movies, formula="rating ~ genre", order=("Action", "Romance")), float)
-    with pytest.raises(ValueError):  # two-sample needs order
-        t_test(movies, formula="rating ~ genre")
+    # No order: R's level order (Action - Romance), with R's warning.
+    with pytest.warns(UserWarning, match='order "Action" - "Romance"'):
+        default = t_test(movies, formula="rating ~ genre")
+    assert default["statistic"][0] == pytest.approx(out["statistic"][0])
+    with pytest.raises(ValueError, match="two entries"):
+        t_test(movies, formula="rating ~ genre", order=("Action", "Romance", "Drama"))
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        t_test(movies, formula="rating ~ genre", order=("Action", "Romance"), conf_level=1.5)
+    assert (
+        "lower_ci"
+        not in t_test(
+            movies, formula="rating ~ genre", order=("Action", "Romance"), conf_int=False
+        ).columns
+    )
 
 
 def test_wrapper_prop_test_paths():
@@ -336,8 +348,8 @@ def test_wrapper_prop_test_paths():
     for alt in ("greater", "less", "two-sided"):
         out = prop_test(yawn, response="yawn", success="yes", p=0.3, alternative=alt)
         assert 0 <= float(out["p_value"][0]) <= 1
-    # two-sample needs order
-    with pytest.raises(ValueError):
+    # two-sample without order: level order with R's warning
+    with pytest.warns(UserWarning, match="order"):
         prop_test(yawn, formula="yawn ~ group", success="yes")
     assert (
         "statistic"

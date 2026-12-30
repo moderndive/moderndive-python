@@ -10,19 +10,19 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
-### ⚠️ Breaking changes
+## 0.5.1 (2026-12-30)
+
+### Fixed
 
 - **Two-sided theory-based p-values far in the upper tail are no longer 0.**
-  (a) `get_p_value(..., direction="two-sided")` on an `assume()` distribution
+  `get_p_value(..., direction="two-sided")` on an `assume()` distribution
   computed `2 * min(cdf, 1 - cdf)`, as R `infer` 1.1.0 does. When the CDF
-  rounds to 1 (for example t = 12.19633 on 113 df), that gives exactly 0. It
-  now uses the survival function for the upper tail, `2 * min(cdf, sf)`, and
-  returns 2.41e-22 for that case. Only p-values below about 1e-16 change. This
-  is an intentional difference from R `infer`, which still returns 0.
-  (b) To get the old value, compute `c = th._dist().cdf(obs)` and
-  `2 * min(c, 1 - c)`.
-  (c) A p-value of exactly 0 is wrong for a continuous distribution. Reported by
-  Massimiliano Brighindi.
+  rounds to 1 (for example t = 12.19633 on 113 df), that gave exactly 0, which
+  is wrong for a continuous distribution. It now uses the survival function for
+  the upper tail, `2 * min(cdf, sf)`, and returns 2.41e-22 for that case. Only
+  p-values that were below about 1e-16 change. This is an intentional
+  difference from R `infer`, which still returns 0. Reported by Massimiliano
+  Brighindi.
 
 ## 0.5.0 (2026-12-29)
 

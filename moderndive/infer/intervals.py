@@ -46,6 +46,12 @@ def _interval(stats: np.ndarray, level: float, type: str, point_estimate) -> tup
     if kind != "percentile" and point_estimate is None:
         raise ValueError(f"type={type!r} requires `point_estimate`")
     stats = _remove_missing(np.asarray(stats, dtype=float))
+    if stats.size == 0:
+        # R's quantile() of no estimates gives NA for both ends.
+        return float("nan"), float("nan")
+    if kind == "bias-corrected" and np.isnan(float(point_estimate)):
+        # R: mean(estimates <= NaN) is NA, so both ends are NA (not a zero-width interval).
+        return float("nan"), float("nan")
     if kind == "percentile":
         lower, upper = np.quantile(stats, [(1 - level) / 2, (1 + level) / 2])
     elif kind == "se":

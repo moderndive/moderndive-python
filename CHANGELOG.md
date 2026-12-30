@@ -10,6 +10,46 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+## 0.5.3 (2026-12-30)
+
+### Added
+
+- **`tests/test_invariants.py`**: rules that every result must follow, checked
+  over a grid of distributions, extreme statistics, directions, and both
+  engines (theory p-values against their tails, shading geometry against the
+  drawn curve and the p-value, simulation p-values, interval definitions).
+  `tests/test_edge_inputs.py` covers degenerate inputs.
+
+### Fixed
+
+- **A `NaN` observed statistic is now an error** in `get_p_value()` on a
+  simulated distribution. It gave a p-value of 0; R stops too.
+- **A bias-corrected interval with a `NaN` estimate is `NaN`, `NaN`**, as in R.
+  It gave a zero-width interval. An interval with no estimates left is also
+  `NaN`, `NaN` (it was a NumPy `IndexError`).
+- **`visualize()` leaves out `NaN` statistics with R's warning** ("`NaN`s have
+  been omitted from visualization"), and infinite ones with a similar warning.
+  Both stopped with a plotly error.
+- **A group with one observation** in a two-sample t setup gives a clear error
+  ("at least 2 observations"), as R's `t.test()` does, in place of a
+  `TypeError`.
+
+- **Theory-curve shading when the observed statistic lies past the curve**
+  (#24). The theory curve spans its 0.1% to 99.9% quantiles and widens to
+  include the observed statistic, but the shading was built on the first
+  curve: a tail past it ran backward from the old edge with zero height, and a
+  right tail from a far-left statistic left a gap. Shading now runs left to
+  right inside the curve as drawn and sits on the redrawn curve. A tail with no
+  width there is empty. Over a much wider range, the redrawn curve keeps its
+  first points, so it still shows its peak (before, t with 1 df at the 1e-6
+  quantile lost it). R `infer` has the same flaw; this is an intentional
+  difference. Reported by Massimiliano Brighindi.
+- **Two-sided shading with a very narrow tail** keeps its x values in order:
+  infer's nudge of the left tail's last point no longer passes the point before
+  it.
+- **Two-sided theory p-values are capped at 1.** For F with 1 and 1 df at 1,
+  rounding gave 1.0000000000000002. A `NaN` statistic still gives `NaN`.
+
 ## 0.5.2 (2026-12-30)
 
 ### Fixed

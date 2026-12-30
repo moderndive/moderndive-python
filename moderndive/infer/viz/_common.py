@@ -258,6 +258,38 @@ def _theory_from(theory_tuple) -> Theory | None:
     return Theory(name, df, df2)
 
 
+def drop_nan_stats(values: np.ndarray) -> np.ndarray:
+    """Leave ``NaN`` statistics out of a plot with R infer's warning."""
+    missing = np.isnan(values)
+    if missing.all():
+        raise ValueError(
+            "All calculated statistics were `NaN` (or there were none); there is nothing "
+            "to visualize."
+        )
+    if missing.any():
+        n = int(missing.sum())
+        warnings.warn(
+            f"{n} calculated statistic{' was' if n == 1 else 's were'} `NaN`. `NaN`s have been "
+            "omitted from visualization.",
+            UserWarning,
+            stacklevel=4,
+        )
+    values = values[~missing]
+    infinite = np.isinf(values)
+    if infinite.all():
+        raise ValueError("All calculated statistics were infinite; there is nothing to visualize.")
+    if infinite.any():
+        # ggplot2 drops non-finite values with its own warning in R.
+        n = int(infinite.sum())
+        warnings.warn(
+            f"{n} calculated statistic{' was' if n == 1 else 's were'} infinite and "
+            f"{'was' if n == 1 else 'were'} omitted from visualization.",
+            UserWarning,
+            stacklevel=4,
+        )
+    return values[~infinite]
+
+
 def distribution_viz(distribution, bins: int, method: str) -> VizData:
     """Panels and title for ``visualize()`` of a simulated distribution.
 
@@ -266,7 +298,7 @@ def distribution_viz(distribution, bins: int, method: str) -> VizData:
     statistic (t, z, F, or Chisq); ``"theoretical"`` with another statistic
     warns that it shows only the theory curve.
     """
-    values = np.asarray(distribution.data["stat"].to_numpy(), dtype=float)
+    values = drop_nan_stats(np.asarray(distribution.data["stat"].to_numpy(), dtype=float))
     theory = _theory_from(getattr(distribution, "theory", None))
     if method != "simulation":
         if method == "theoretical":
@@ -319,7 +351,9 @@ def fit_viz(fit, bins: int) -> VizData:
     terms = sorted(data["term"].unique().to_list())
     panels = []
     for term in terms:
-        values = data.filter(pl.col("term") == term)["estimate"].to_numpy().astype(float)
+        values = drop_nan_stats(
+            data.filter(pl.col("term") == term)["estimate"].to_numpy().astype(float)
+        )
         bars = compute_bars(values, bins, "simulation")
         panels.append(Panel(values, "simulation", bars, None, term, "count", term=term))
     title = title_for("simulation", None, fit.null, fit.type, fitted=True)
@@ -361,14 +395,43 @@ def _hist_area(bars: Bars, obs: float, direction: str, yval: str) -> pl.DataFram
     return pl.DataFrame({"x": grid, "y": curve(grid), "dir": [direction] * len(grid)})
 
 
-def _theor_area(curve: tuple, obs: float, direction: str, n_grid: int = 1001) -> pl.DataFrame:
+def _theor_area(
+    curve: tuple,
+    obs: float,
+    direction: str,
+    n_grid: int = 1001,
+    *,
+    domain: tuple | None = None,
+    theory: Theory | None = None,
+) -> pl.DataFrame:
+    """The tail of a theory curve, clipped to the x range the curve is drawn on.
+
+    R infer interpolates the first curve and runs the grid backward when the
+    border lies past it, which shades a zero-height polygon. Here the grid
+    always runs left to right inside ``domain`` (the drawn range, which
+    ``visualize`` widens to include the observed statistic), the height past
+    the first curve is the density itself, and a tail with no width inside the
+    range is empty.
+    """
     cx, cy = curve
+    lo, hi = domain if domain is not None else (float(cx.min()), float(cx.max()))
+    # A tail narrower than rounding error has no width.
+    tiny = 1e-9 * max(abs(lo), abs(hi), 1.0)
     if direction == "left":
-        grid = np.linspace(cx.min(), obs, n_grid)
+        if obs <= lo + tiny:
+            return _empty_tail()
+        grid = np.linspace(lo, min(obs, hi), n_grid)
     else:
-        grid = np.linspace(obs, cx.max(), n_grid)
+        if obs >= hi - tiny:
+            return _empty_tail()
+        grid = np.linspace(max(obs, lo), hi, n_grid)
+    # Inside the first curve, R's interpolation (so in-range plots match R);
+    # past it, where visualize() redraws the curve, the density itself.
     order = np.argsort(cx)
-    y = np.interp(grid, cx[order], cy[order], left=0.0, right=0.0)
+    y = np.interp(grid, cx[order], cy[order], left=np.nan, right=np.nan)
+    outside = np.isnan(y)
+    if outside.any():
+        y[outside] = theory.dist().pdf(grid[outside]) if theory is not None else 0.0
     return pl.DataFrame({"x": grid, "y": y, "dir": [direction] * n_grid})
 
 
@@ -376,9 +439,11 @@ def _empty_tail() -> pl.DataFrame:
     return pl.DataFrame(schema={"x": pl.Float64, "y": pl.Float64, "dir": pl.String})
 
 
-def _one_tail(panel: Panel, obs: float, direction: str) -> pl.DataFrame:
+def _one_tail(
+    panel: Panel, obs: float, direction: str, domain: tuple | None = None
+) -> pl.DataFrame:
     if panel.method == "theoretical":
-        return _theor_area(panel.curve, obs, direction)
+        return _theor_area(panel.curve, obs, direction, domain=domain, theory=panel.theory)
     yval = "count" if panel.method == "simulation" else "density"
     return _hist_area(panel.bars, obs, direction, yval)
 
@@ -416,26 +481,29 @@ def tail_area(panel: Panel, obs: float, direction: str) -> pl.DataFrame:
     opposite percentile of the simulated statistics (``mirror_obs_stat()``), or
     the opposite quantile of a theory curve (:func:`theory_mirror`).
     """
+    domain = None
+    if panel.method == "theoretical" and panel.curve is not None:
+        # The drawn curve spans its own range and the observed statistic.
+        cx = panel.curve[0]
+        domain = (min(float(cx.min()), obs), max(float(cx.max()), obs))
     if direction in ("left", "right"):
-        return _one_tail(panel, obs, direction)
+        return _one_tail(panel, obs, direction, domain)
     if panel.method == "theoretical":
         second = theory_mirror(panel.theory, obs)
     else:
         second = mirror_obs_stat(panel.values, obs)
-    left = _one_tail(panel, min(obs, second), "left")
-    right = _one_tail(panel, max(obs, second), "right")
-    if panel.method == "theoretical" and panel.curve is not None:
-        # A mirrored border past the drawn curve has no area to shade.
-        cx = panel.curve[0]
-        if second < obs and second <= cx.min():
-            left = _empty_tail()
-        if second > obs and second >= cx.max():
-            right = _empty_tail()
+    left = _one_tail(panel, min(obs, second), "left", domain)
+    right = _one_tail(panel, max(obs, second), "right", domain)
     if left.height:
-        # infer nudges the left area's last point so the two areas do not touch.
+        # infer nudges the left area's last point so the two areas do not touch
+        # (x - 1e-5 * x). On a very narrow tail that can pass the point before
+        # it; stop there, so x keeps running left to right.
         xs = left["x"].to_numpy().copy()
         i = int(np.argmax(xs))
-        xs[i] = xs[i] - 1e-05 * xs[i]
+        nudged = xs[i] - 1e-05 * xs[i]
+        if i > 0:
+            nudged = max(nudged, xs[i - 1])
+        xs[i] = nudged
         left = left.with_columns(pl.Series("x", xs))
     return pl.concat([left, right])
 

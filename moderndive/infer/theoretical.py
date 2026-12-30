@@ -96,7 +96,9 @@ class TheoreticalDistribution:
         else:
             # R infer computes min(cdf, 1 - cdf) * 2, which returns 0 when the
             # CDF rounds to 1 far in the upper tail. sf() keeps that tail exact.
-            p = 2 * min(float(dist.cdf(obs)), float(dist.sf(obs)))
+            # Capped at 1: when both tails are 0.5, rounding can give 1 + 2e-16.
+            # np.minimum keeps a NaN statistic NaN (min(1.0, nan) would give 1.0).
+            p = float(np.minimum(1.0, 2 * min(float(dist.cdf(obs)), float(dist.sf(obs)))))
         return pl.DataFrame({"p_value": [p]})
 
     def get_confidence_interval(
@@ -221,6 +223,11 @@ def theory_of(data: pl.DataFrame, response: str, explanatory: str | None) -> tup
 
 def _welch_df(df: pl.DataFrame, response: str, explanatory: str) -> float:
     groups = df.partition_by(explanatory, maintain_order=True)
+    if any(g[response].drop_nulls().len() < 2 for g in groups):
+        # R's t.test() stops here too ("not enough 'x' observations").
+        raise ValueError(
+            "Each group needs at least 2 observations for the theory-based t distribution."
+        )
     v = [g[response].var() / g.height for g in groups]
     n = [g.height for g in groups]
     return float(sum(v) ** 2 / sum(vi**2 / (ni - 1) for vi, ni in zip(v, n, strict=True)))

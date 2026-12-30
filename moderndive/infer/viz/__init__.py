@@ -149,12 +149,6 @@ class InferPlot:
                 rect = None if spec.fill is None else (lower, upper)
                 shades.append(_Shade(i, panel.term, rect=rect, lines=(lower, upper)))
 
-        engine = _engine(self.engine)
-        if spec.kind == "p_value":
-            figure = engine.add_pvalue(self.figure, self.viz, shades, spec.color, spec.fill)
-        else:
-            figure = engine.add_ci(self.figure, self.viz, shades, spec.color, spec.fill)
-
         extents = list(self.extents)
         for shade in shades:
             xs = list(shade.lines)
@@ -162,10 +156,31 @@ class InferPlot:
                 xs += [shade.tail["x"].min(), shade.tail["x"].max()]
             lo, hi = extents[shade.panel]
             extents[shade.panel] = (min([lo, *xs]), max([hi, *xs]))
+        # As in R, a theory curve spans the panel's x range, so a wider range
+        # redraws it.
+        curves = {}
         for i, panel in enumerate(self.viz.panels):
             if panel.curve is not None and extents[i] != self.extents[i]:
                 x = np.linspace(extents[i][0], extents[i][1], 101)
-                figure = engine.set_curve(figure, x, panel.theory.dist().pdf(x))
+                cx = panel.curve[0]
+                if extents[i][1] - extents[i][0] > 2 * (cx.max() - cx.min()):
+                    # Over a much wider range, 101 points can skip the peak:
+                    # keep the first curve's points too.
+                    x = np.union1d(cx, x)
+                curves[i] = (x, panel.theory.dist().pdf(x))
+        # A tail on a redrawn theory curve takes its heights from that curve.
+        shades = [
+            _on_curve(s, curves[s.panel]) if _redrawn_theory(s, curves, self.viz) else s
+            for s in shades
+        ]
+
+        engine = _engine(self.engine)
+        if spec.kind == "p_value":
+            figure = engine.add_pvalue(self.figure, self.viz, shades, spec.color, spec.fill)
+        else:
+            figure = engine.add_ci(self.figure, self.viz, shades, spec.color, spec.fill)
+        for x, y in curves.values():
+            figure = engine.set_curve(figure, x, y)
         return self._with(figure, tuple(extents))
 
     @property
@@ -214,6 +229,21 @@ class InferPlot:
 
     def __repr__(self) -> str:
         return repr(self.figure)
+
+
+def _redrawn_theory(shade: _Shade, curves: dict, viz: C.VizData) -> bool:
+    return (
+        shade.panel in curves
+        and shade.tail is not None
+        and shade.tail.height > 0
+        and viz.panels[shade.panel].method == "theoretical"
+    )
+
+
+def _on_curve(shade: _Shade, curve: tuple) -> _Shade:
+    x, y = curve
+    tail = shade.tail.with_columns(pl.Series("y", np.interp(shade.tail["x"].to_numpy(), x, y)))
+    return _Shade(shade.panel, shade.term, tail=tail, rect=shade.rect, lines=shade.lines)
 
 
 def _pvalue_shade(i: int, panel: C.Panel, obs: float, spec: ShadeSpec) -> _Shade:

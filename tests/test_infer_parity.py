@@ -290,3 +290,16 @@ def test_gof_errors():
     # wrapper needs explanatory or p
     with pytest.raises(ValueError, match="goodness-of-fit"):
         chisq_test(gss, response="finrela")
+
+
+def test_assume_two_sided_pvalue_never_above_one():
+    # Both tails are 0.5 here; their doubled sum can round to 1 + 2e-16.
+    p = float(assume("F", df=(1, 1)).get_p_value(1.0, "two-sided")["p_value"][0])
+    assert p <= 1.0
+    assert p == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("direction", ["left", "right", "two-sided"])
+def test_assume_pvalue_nan_statistic_stays_nan(direction):
+    p = float(assume("z").get_p_value(float("nan"), direction)["p_value"][0])
+    assert np.isnan(p)

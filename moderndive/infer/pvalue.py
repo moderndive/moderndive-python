@@ -55,6 +55,10 @@ def _simulation_p_value(stats: np.ndarray, obs: float, direction: str) -> float:
             "well-defined for null distributions with non-finite values."
         )
     d = normalize_direction(direction)
+    if np.isnan(obs):
+        # R stops here too ("missing value where TRUE/FALSE needed"); a count
+        # against NaN would give a p-value of 0.
+        raise ValueError("The observed statistic is `NaN`, so there is no p-value to compute.")
     left = float(np.mean(stats <= obs))
     right = float(np.mean(stats >= obs))
     if d == "left":

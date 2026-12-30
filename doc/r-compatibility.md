@@ -170,8 +170,12 @@ and discoverable.
   statistic. That is right for t and z, which are symmetric about 0, and
   moderndive does the same there. For F and chi-square it is an intentional
   difference: moderndive shades from the point with the same tail probability
-  on the other side, so the shaded area matches the p-value, and it shades
-  nothing past the drawn curve. `shade_confidence_interval()` draws a `"turquoise"` band with
+  on the other side, so the shaded area matches the p-value. On a theory
+  curve, moderndive also differs from R when the observed statistic lies past
+  the curve: R shades a zero-height polygon that runs backward from the old
+  curve's edge. moderndive shades only inside the curve as drawn (which
+  widens to include the statistic), left to right, on the redrawn curve, and
+  a tail with no width there is empty. `shade_confidence_interval()` draws a `"turquoise"` band with
   `"mediumaquamarine"` lines. `fill=None` gives lines only for an interval;
   for a p-value it is an error, as in R.
 - `method="theoretical"` and `"both"` draw the theory curve R pairs with the

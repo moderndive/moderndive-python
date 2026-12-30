@@ -567,15 +567,91 @@ def test_two_sided_theory_shading_symmetric_curves_keep_minus_obs():
     assert C.theory_mirror(None, 3.0) == -3.0
 
 
-def test_two_sided_theory_shading_mirror_past_curve_is_empty():
-    # The mirror of a statistic deep in the lower tail lies past the 99.9% quantile.
+def test_two_sided_theory_shading_past_drawn_curve_is_empty():
+    # A statistic deep in the lower tail: the drawn curve starts at it, so the
+    # lower tail has no width, and its mirror lies past the 99.9% quantile.
     C, panel = _theory_panel("Chisq", 4)
     dist = panel.theory.dist()
     obs = float(dist.ppf(0.0001))
     area = C.tail_area(panel, obs, "both")
-    assert area.filter(area["dir"] == "right").height == 0
-    assert area.filter(area["dir"] == "left").height > 0
-    # And the same from the upper side: the mirror lies below the 0.1% quantile.
+    assert area.height == 0
+    # And from the upper side.
     hi = float(dist.isf(0.0001))
     area = C.tail_area(panel, hi, "both")
-    assert area.filter(area["dir"] == "left").height == 0
+    assert area.height == 0
+
+
+_EXTREME = [
+    (name, df, q, direction)
+    for name, df in [("z", None), ("t", 9), ("Chisq", 4), ("F", (5, 10))]
+    for q in (1e-6, 1e-4, 0.9999, 0.999999)
+    for direction in ("left", "right", "two-sided")
+]
+
+
+@pytest.mark.parametrize(("name", "df", "q", "direction"), _EXTREME)
+def test_theory_shading_extreme_obs_follows_drawn_curve(name, df, q, direction):
+    # Issue #24: shading must run left to right inside the drawn curve and
+    # sit on it, also when the observed statistic widens the plot.
+    th = md.assume(name, df=df) if df is not None else md.assume(name)
+    dist = th._dist()
+    obs = float(dist.ppf(q))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        p = th.visualize() + shade_p_value(obs_stat=obs, direction=direction)
+    curve = next(t for t in p.figure.data if t.name == "theory curve")
+    cx = np.asarray(curve.x)
+    lo, hi = float(cx.min()), float(cx.max())
+    assert lo <= obs <= hi
+    tails = [t for t in p.figure.data if getattr(t, "fill", None) == "tozeroy"]
+    for t in tails:
+        x, y = np.asarray(t.x, dtype=float), np.asarray(t.y, dtype=float)
+        assert np.all(np.diff(x) >= 0)
+        assert x.min() >= lo - 1e-9 * max(1.0, abs(lo))
+        assert x.max() <= hi + 1e-9 * max(1.0, abs(hi))
+        cy = np.asarray(curve.y, dtype=float)
+        # The tail sits on the curve as drawn (a polyline through its points).
+        assert np.allclose(y, np.interp(x, cx, cy), rtol=0, atol=2e-3 * float(cy.max()))
+    # A right tail from a statistic in the far lower tail covers the whole curve.
+    if direction == "right" and q < 0.5:
+        x = np.asarray(tails[0].x, dtype=float)
+        assert x.min() == pytest.approx(lo) and x.max() == pytest.approx(hi)
+
+
+@pytest.mark.parametrize(("name", "df"), [("t", 3), ("Chisq", 4), ("F", (5, 10))])
+def test_theory_shading_narrow_tail_runs_left_to_right(name, df):
+    # At the 99.9% point the mirror sits at the curve's left end: a tail
+    # narrower than rounding error is empty, and any nudge keeps x in order.
+    th = md.assume(name, df=df)
+    obs = float(th._dist().ppf(0.999))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        p = th.visualize() + shade_p_value(obs_stat=obs, direction="two-sided")
+    for t in [t for t in p.figure.data if getattr(t, "fill", None) == "tozeroy"]:
+        assert np.all(np.diff(np.asarray(t.x, dtype=float)) >= 0)
+
+
+def test_left_tail_nudge_stops_at_previous_point():
+    from moderndive.infer.viz import _common as C
+
+    th = C.Theory("Chisq", 4.0)
+    curve = C.theory_curve(th, "theoretical", None)
+    panel = C.Panel(
+        values=None, method="theoretical", bars=None, curve=curve, xlab="", ylab="", theory=th
+    )
+    lo = float(curve[0].min())
+    # A left border just past the curve's start: 1,001 points over a tiny width.
+    obs = float(th.dist().isf(th.dist().cdf(lo * (1 + 1e-6))))
+    area = C.tail_area(panel, obs, "both")
+    left = area.filter(area["dir"] == "left")["x"].to_numpy()
+    assert np.all(np.diff(left) >= 0)
+
+
+def test_theory_shading_wide_range_keeps_the_peak():
+    # t with 1 df: a statistic at the 1e-6 quantile widens the plot about
+    # 1,000 times; the redrawn curve keeps its peak, and the tail sits on it.
+    th = md.assume("t", df=1)
+    obs = float(th._dist().ppf(1e-6))
+    p = th.visualize() + shade_p_value(obs_stat=obs, direction="right")
+    curve = next(t for t in p.figure.data if t.name == "theory curve")
+    assert float(np.max(curve.y)) == pytest.approx(1 / np.pi, rel=1e-3)

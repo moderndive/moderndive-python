@@ -105,6 +105,32 @@ def test_assume_t_pvalue_matches_scipy():
     )
 
 
+@pytest.mark.parametrize(
+    ("dist", "df", "obs"),
+    [
+        ("t", 113, 12.19633),
+        ("z", None, 9.0),
+        ("F", (2, 50), 200.0),
+        ("Chisq", 3, 150.0),
+        ("t", 113, -12.19633),
+    ],
+)
+def test_assume_two_sided_pvalue_keeps_far_tails(dist, df, obs):
+    # The CDF rounds to 1 (or 0) here; 1 - cdf would give p = 0.
+    th = assume(dist, df=df) if df is not None else assume(dist)
+    d = th._dist()
+    expected = 2 * min(float(d.cdf(obs)), float(d.sf(obs)))
+    p = float(th.get_p_value(obs, "two-sided")["p_value"][0])
+    assert 0 < p < 1e-15
+    assert p == pytest.approx(expected, rel=1e-12)
+
+
+def test_assume_two_sided_pvalue_old_faithful_value():
+    # t = 12.19633 on 113 df; 2 * pt(12.19633, 113, lower.tail = FALSE) in R.
+    p = float(assume("t", df=113).get_p_value(12.19633, "two-sided")["p_value"][0])
+    assert p == pytest.approx(2.413355e-22, rel=1e-6)
+
+
 def test_assume_visualize_builds():
     import matplotlib
 

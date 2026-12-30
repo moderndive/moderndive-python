@@ -94,8 +94,9 @@ class TheoreticalDistribution:
         elif d == "left":
             p = float(dist.cdf(obs))
         else:
-            lower = float(dist.cdf(obs))
-            p = 2 * min(lower, 1 - lower)
+            # R infer computes min(cdf, 1 - cdf) * 2, which returns 0 when the
+            # CDF rounds to 1 far in the upper tail. sf() keeps that tail exact.
+            p = 2 * min(float(dist.cdf(obs)), float(dist.sf(obs)))
         return pl.DataFrame({"p_value": [p]})
 
     def get_confidence_interval(

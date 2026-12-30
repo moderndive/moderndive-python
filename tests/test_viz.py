@@ -510,3 +510,72 @@ def test_parallel_slopes_points_and_line_share_a_color():
         t.name.removesuffix(" fit"): t.line.color.upper() for t in fig.data if t.mode == "lines"
     }
     assert points == lines
+
+
+# --- two-sided shading on a theory curve -----------------------------------
+
+
+def _theory_panel(name, df=None, df2=None):
+    from moderndive.infer.viz import _common as C
+
+    th = C.Theory(name, df, df2)
+    curve = C.theory_curve(th, "theoretical", None)
+    return C, C.Panel(
+        values=None, method="theoretical", bars=None, curve=curve, xlab="", ylab="", theory=th
+    )
+
+
+def _shaded_prob(area, dist):
+    left = area.filter(area["dir"] == "left")["x"]
+    right = area.filter(area["dir"] == "right")["x"]
+    p = 0.0
+    if left.len():
+        p += float(dist.cdf(left.max()))
+    if right.len():
+        p += float(dist.sf(right.min()))
+    return p
+
+
+@pytest.mark.parametrize(
+    ("name", "df", "df2", "obs"),
+    [("Chisq", 4, None, 1.0), ("Chisq", 4, None, 12.0), ("F", 3, 20, 0.2), ("F", 3, 20, 4.0)],
+)
+def test_two_sided_theory_shading_matches_p_value(name, df, df2, obs):
+    # R infer mirrors at -obs, which shades the wrong area on F and chi-square.
+    C, panel = _theory_panel(name, df, df2)
+    dist = panel.theory.dist()
+    p = 2 * min(float(dist.cdf(obs)), float(dist.sf(obs)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        area = C.tail_area(panel, obs, "both")
+    assert _shaded_prob(area, dist) == pytest.approx(p, rel=1e-3)
+
+
+def test_two_sided_theory_shading_chisq_cutoffs():
+    C, panel = _theory_panel("Chisq", 4)
+    area = C.tail_area(panel, 1.0, "both")
+    assert float(area.filter(area["dir"] == "right")["x"].min()) == pytest.approx(
+        8.03778046, rel=1e-8
+    )
+    assert float(area.filter(area["dir"] == "left")["x"].max()) == pytest.approx(1.0, rel=1e-4)
+
+
+def test_two_sided_theory_shading_symmetric_curves_keep_minus_obs():
+    C, panel = _theory_panel("t", 10)
+    assert C.theory_mirror(panel.theory, 2.0) == -2.0
+    assert C.theory_mirror(C.Theory("z"), -1.5) == 1.5
+    assert C.theory_mirror(None, 3.0) == -3.0
+
+
+def test_two_sided_theory_shading_mirror_past_curve_is_empty():
+    # The mirror of a statistic deep in the lower tail lies past the 99.9% quantile.
+    C, panel = _theory_panel("Chisq", 4)
+    dist = panel.theory.dist()
+    obs = float(dist.ppf(0.0001))
+    area = C.tail_area(panel, obs, "both")
+    assert area.filter(area["dir"] == "right").height == 0
+    assert area.filter(area["dir"] == "left").height > 0
+    # And the same from the upper side: the mirror lies below the 0.1% quantile.
+    hi = float(dist.isf(0.0001))
+    area = C.tail_area(panel, hi, "both")
+    assert area.filter(area["dir"] == "left").height == 0

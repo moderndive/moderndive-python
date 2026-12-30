@@ -62,7 +62,7 @@ from .plots import (
 from .sampling import rep_sample_n, rep_slice_sample
 from .view import View
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 __all__ = [
     "specify",

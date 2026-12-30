@@ -10,6 +10,21 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+## 0.5.2 (2026-12-30)
+
+### Fixed
+
+- **Two-sided shading on an F or chi-square theory curve now matches the
+  p-value.** `shade_p_value(direction="two-sided")` on a `method="theoretical"`
+  plot shaded the second tail from minus the observed statistic, as R `infer`
+  1.1.0 does. That is right for the symmetric t and z curves, but on F and
+  chi-square it shaded the wrong area: for chi-square with 4 df and x = 1, the
+  p-value is 0.180 but the shaded tails held 0.910 of the curve. The second
+  border is now the point with the same tail probability on the other side
+  (8.038 in that example), and a border past the drawn curve shades nothing.
+  t and z plots, simulation plots, and all p-values are unchanged. This is an
+  intentional difference from R `infer`. Reported by Massimiliano Brighindi.
+
 ## 0.5.1 (2026-12-30)
 
 ### Fixed

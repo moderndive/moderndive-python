@@ -166,8 +166,12 @@ and discoverable.
   the bars (or the theory curve) from the observed statistic outward, in R's
   `"pink"` with a `"red2"` line. A two-sided test also shades the other tail,
   from the null value at the opposite percentile of the simulated statistics
-  (infer's `mirror_obs_stat()`); for a theory curve that point is minus the
-  statistic. `shade_confidence_interval()` draws a `"turquoise"` band with
+  (infer's `mirror_obs_stat()`). For a theory curve, R infer uses minus the
+  statistic. That is right for t and z, which are symmetric about 0, and
+  moderndive does the same there. For F and chi-square it is an intentional
+  difference: moderndive shades from the point with the same tail probability
+  on the other side, so the shaded area matches the p-value, and it shades
+  nothing past the drawn curve. `shade_confidence_interval()` draws a `"turquoise"` band with
   `"mediumaquamarine"` lines. `fill=None` gives lines only for an interval;
   for a p-value it is an error, as in R.
 - `method="theoretical"` and `"both"` draw the theory curve R pairs with the

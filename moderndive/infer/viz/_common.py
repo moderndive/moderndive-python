@@ -389,6 +389,24 @@ def mirror_obs_stat(values: np.ndarray, obs: float) -> float:
     return float(np.quantile(values, 1 - percentile))
 
 
+def theory_mirror(theory: Theory | None, obs: float) -> float:
+    """The second border of a two-sided test on a theory curve.
+
+    R infer uses ``-obs``, which is right only for the symmetric t and z
+    curves. For F and chi-square this takes the point with the same tail
+    probability on the other side, so the shaded area matches the p-value
+    (an intentional difference from R infer 1.1.0).
+    """
+    if theory is None or theory.name in ("t", "z"):
+        return -obs
+    dist = theory.dist()
+    lower = float(dist.cdf(obs))
+    upper = float(dist.sf(obs))
+    if lower <= upper:
+        return float(dist.isf(lower))
+    return float(dist.ppf(upper))
+
+
 def tail_area(panel: Panel, obs: float, direction: str) -> pl.DataFrame:
     """The shaded p-value region of one panel: columns ``x``, ``y``, ``dir``.
 
@@ -396,16 +414,23 @@ def tail_area(panel: Panel, obs: float, direction: str) -> pl.DataFrame:
     follows the bars (or the theory curve), from the observed statistic outward.
     A two-sided test also shades from a second border: the null value at the
     opposite percentile of the simulated statistics (``mirror_obs_stat()``), or
-    ``-obs`` for a theory curve, which is centered at 0.
+    the opposite quantile of a theory curve (:func:`theory_mirror`).
     """
     if direction in ("left", "right"):
         return _one_tail(panel, obs, direction)
     if panel.method == "theoretical":
-        second = -obs
+        second = theory_mirror(panel.theory, obs)
     else:
         second = mirror_obs_stat(panel.values, obs)
     left = _one_tail(panel, min(obs, second), "left")
     right = _one_tail(panel, max(obs, second), "right")
+    if panel.method == "theoretical" and panel.curve is not None:
+        # A mirrored border past the drawn curve has no area to shade.
+        cx = panel.curve[0]
+        if second < obs and second <= cx.min():
+            left = _empty_tail()
+        if second > obs and second >= cx.max():
+            right = _empty_tail()
     if left.height:
         # infer nudges the left area's last point so the two areas do not touch.
         xs = left["x"].to_numpy().copy()

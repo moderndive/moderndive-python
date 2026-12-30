@@ -95,3 +95,83 @@ def test_group_of_size_one_is_a_clear_error():
             .generate(reps=10, type="permute")
             .calculate(stat="diff in means", order=["x", "y"])
         )
+
+
+def test_design_info_found_under_either_statsmodels_name():
+    # statsmodels 0.14: model.data.design_info; 0.15: model.data.model_spec.
+    # Without it, regression tables silently kept categorical terms first.
+    import statsmodels.api as sm
+    import statsmodels.formula.api as smf
+
+    from moderndive.modeling import design_info
+
+    ev = md.load_evals().to_pandas()
+    fit = smf.ols("score ~ age + gender", data=ev).fit()
+    assert design_info(fit) is not None
+    table = md.get_regression_table(fit)
+    assert table["term"].to_list() == ["intercept", "age", "gender-male"]
+    # The array API has no design info at all.
+    X = sm.add_constant(ev[["age"]].to_numpy())
+    assert design_info(sm.OLS(ev["score"].to_numpy(), X).fit()) is None
+
+
+def test_unknown_stat_is_named_with_or_without_an_explanatory_variable():
+    # It said "requires an explanatory variable" when there was none.
+    data = pl.DataFrame({"y": [1.0, 2.0, 3.0], "g": ["a", "b", "a"]})
+    for spec in (md.specify(data, response="y"), md.specify(data, formula="y ~ g")):
+        with pytest.raises(ValueError, match="^Unknown stat 'foo'. Supported: "):
+            spec.calculate("foo")
+
+
+@pytest.mark.parametrize("level", [0, 1, 1.5])
+def test_conf_level_is_checked_with_r_messages(level):
+    # R infer's check_conf_level() for t_test() and t_stat(); prop.test()'s own
+    # check for prop_test(). t_stat() ignored it before.
+    nums = pl.DataFrame({"y": [1.0, 2.0, 4.0]})
+    msg = "^The `conf_level` argument must be a number between 0 and 1.$"
+    with pytest.raises(ValueError, match=msg):
+        md.t_test(nums, response="y", conf_level=level)
+    with pytest.raises(ValueError, match=msg):
+        md.t_stat(nums, response="y", conf_level=level)
+    cats = pl.DataFrame({"y": ["a", "b", "a", "a"]})
+    with pytest.raises(ValueError, match="^'conf.level' must be a single number between 0 and 1$"):
+        md.prop_test(cats, response="y", success="a", conf_level=level)
+
+
+def test_point_null_on_p_draws_by_default():
+    # R: hypothesize(null = "point", p = 0.5) |> generate(200) draws, so the null
+    # distribution centers on 0.5 (R mean 0.4953); it was a bootstrap at 0.8.
+    data = pl.DataFrame({"x": ["yes"] * 40 + ["no"] * 10})
+    hyp = md.specify(data, response="x", success="yes").hypothesize("point", p=0.5)
+    dist = hyp.generate(reps=500, seed=1).calculate("prop")
+    assert dist.type == "draw"
+    assert abs(dist.stats.mean() - 0.5) < 0.02
+    mu_null = md.specify(pl.DataFrame({"y": [1.0, 2.0, 4.0]}), response="y").hypothesize(
+        "point", mu=2.0
+    )
+    assert mu_null.generate(reps=5, seed=1).type == "bootstrap"
+
+
+def test_default_permutation_shuffles_the_response_as_to_frame_shows():
+    # R permutes the response by default; calculate() shuffled the explanatory,
+    # so its numbers did not match the replicates that to_frame() shows.
+    data = pl.DataFrame({"y": [1.0, 2.0, 3.0, 7.0, 9.0, 4.0], "g": ["a", "a", "a", "b", "b", "b"]})
+    gen = md.specify(data, formula="y ~ g").hypothesize("independence").generate(5, seed=2)
+    calc = gen.calculate("diff in means", order=("a", "b")).stats
+    frame = gen.to_frame()
+    by_hand = []
+    for r in range(1, 6):
+        rep = frame.filter(pl.col("replicate") == r)
+        means = rep.group_by("g").agg(pl.col("y").mean()).sort("g")["y"].to_list()
+        by_hand.append(means[0] - means[1])
+    np.testing.assert_allclose(calc, by_hand, rtol=1e-12)
+
+
+def test_view_takes_a_pandas_series_or_index():
+    import pandas as pd
+
+    from moderndive.view import _as_frame
+
+    frame = _as_frame(pd.Series([1, 2], name="a"))
+    assert frame.columns == ["a"] and frame["a"].to_list() == [1, 2]
+    assert _as_frame(pd.Index([3, 4], name="b"))["b"].to_list() == [3, 4]

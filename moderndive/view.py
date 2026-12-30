@@ -36,6 +36,9 @@ def _as_frame(x):
         return x
     if type(x).__module__.startswith("pandas") and type(x).__name__ == "DataFrame":
         return x
+    if type(x).__module__.startswith("pandas") and type(x).__name__ in ("Series", "Index"):
+        # pl.DataFrame() refuses a pandas Series or Index; go through polars' Series.
+        return pl.from_pandas(x).to_frame()
     return pl.DataFrame(x)
 
 

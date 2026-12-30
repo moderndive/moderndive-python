@@ -87,6 +87,11 @@ def get_p_value(
     """
     if hasattr(distribution, "get_confidence_interval") and hasattr(distribution, "theory_tuple"):
         return distribution.get_p_value(obs_stat, direction)
+    if getattr(distribution, "type", None) == "bayesian bootstrap":
+        raise ValueError(
+            "A Bayesian bootstrap gives a posterior, not a null distribution: use "
+            "prob_above() or prob_below() for the probability of a claim"
+        )
     stats = np.asarray(distribution.stats, dtype=float)
     p = _simulation_p_value(stats, _as_float(obs_stat), direction)
     return pl.DataFrame({"p_value": [p]})

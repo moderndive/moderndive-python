@@ -236,6 +236,8 @@ class VizData:
 def _distr_name(null, dist_type: str | None) -> str:
     if null is not None:
         return "Null Distribution"
+    if dist_type == "bayesian bootstrap":
+        return "Bayesian Bootstrap Distribution"
     return "Bootstrap Distribution" if dist_type == "bootstrap" else "Distribution"
 
 

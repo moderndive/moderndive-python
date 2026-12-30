@@ -36,7 +36,13 @@ and discoverable.
 - **Confidence intervals:** the bias-corrected interval counts statistics equal
   to the estimate (R's `<=`), percentile intervals use R's default quantile
   (type 7) for `fit()` terms too, and `NaN` statistics are dropped with R's
-  warning.
+  warning. `type="bootstrap-t"` is an addition that R `infer` does not have
+  (for a `mean`, `prop`, `diff in means`, or `diff in props`); it gives the
+  same results as a hand-built studentized bootstrap on the same resamples.
+- **Bayesian tools** (`posterior_grid()`, `beta_posterior()`,
+  `normal_posterior()`, `generate(type="bayesian bootstrap")`) are additions;
+  R `moderndive` and R `infer` have no Bayesian tools, so there is no R result
+  to match. See the guide "Bayesian posteriors".
 - **`assume()`** works on a specification or a hypothesis, or alone
   (`assume("t", df=10)`). It gives R's degrees of freedom, R's errors for a
   distribution that does not fit the variables, and R's message for an
@@ -62,6 +68,9 @@ and discoverable.
   test of each term with the other terms held in the model. The default,
   `"response"`, shuffles the response, as R does. See
   [Beyond R infer](guides/beyond-infer.md).
+- **`visualize()` of `fit()` output ignores `method`.** It always draws one
+  histogram per term. In R `infer` 1.1.0, `method = "theoretical"` there gives
+  an empty plot, and `method = "both"` draws only the bars.
 
 ## `prop_test` (mirrors R's `prop.test`, not a plain z-test)
 

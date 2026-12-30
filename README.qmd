@@ -54,7 +54,12 @@ pip install git+https://github.com/moderndive/moderndive-python
   `df.specify(...)` just like R's `df %>% specify(...)`. `calculate(stat=...)`
   takes the full infer vocabulary **or any custom callable** test statistic.
   Summaries via `get_p_value` / `get_confidence_interval` (percentile, SE,
-  bias-corrected); British-spelling and short aliases included.
+  bias-corrected, and bootstrap-t, which R `infer` does not have);
+  British-spelling and short aliases included.
+- **Bayesian posteriors** (not in R): `posterior_grid()` for any posterior on a
+  grid of candidate values, `beta_posterior()` and `normal_posterior()` for
+  exact ones, and `generate(type="bayesian bootstrap")` in the infer grammar.
+  Each gives a credible interval and the probability of a claim.
 - **Dual-engine plots**: `visualize` / `shade_p_value` / `shade_confidence_interval`
   (and every plot helper) take `engine="plotly"` (default, interactive) or
   `engine="plotnine"` — same code, your choice of output.

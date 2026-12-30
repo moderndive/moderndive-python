@@ -99,8 +99,7 @@ def t_test(
     """
     from scipy import stats
 
-    if not 0 < conf_level < 1:
-        raise ValueError("The value of `conf_level` must be between 0 and 1, non-inclusive.")
+    _check_conf_level(conf_level)
     label, alt = _alternative(alternative)
     data = _frame(data)
     resp, expl = _resolve(formula, response, explanatory)
@@ -136,9 +135,16 @@ def t_test(
     return pl.DataFrame(out)
 
 
+def _check_conf_level(conf_level) -> None:
+    """R infer's ``check_conf_level()``."""
+    if not (np.isscalar(conf_level) and 0 < conf_level < 1):
+        raise ValueError("The `conf_level` argument must be a number between 0 and 1.")
+
+
 def t_stat(data: pl.DataFrame, **kwargs) -> float:
     """The t statistic only (see :func:`t_test`)."""
-    kwargs.pop("conf_level", None)
+    if "conf_level" in kwargs:  # R checks it here too, though t_stat() has no interval
+        _check_conf_level(kwargs.pop("conf_level"))
     kwargs.pop("conf_int", None)
     return float(t_test(data, **kwargs)["statistic"][0])
 
@@ -206,6 +212,8 @@ def prop_test(
     """
     from scipy import stats
 
+    if not (np.isscalar(conf_level) and 0 < conf_level < 1):
+        raise ValueError("'conf.level' must be a single number between 0 and 1")  # R prop.test
     data = _frame(data)
     resp, expl = _resolve(formula, response, explanatory)
     correct = False if z else (True if correct is None else correct)

@@ -10,6 +10,92 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+## 0.6.0 (2026-12-30)
+
+### ⚠️ Breaking changes
+
+- **A permutation with the default `variables` now shuffles the response in
+  `calculate()`.**
+  - (a) What changed: `hypothesize(null="independence")` then
+    `generate(type="permute")` with no `variables` gave statistics from
+    shuffling the explanatory variable in `calculate()`, while `to_frame()`
+    and `fit()` shuffled the response. `calculate()` now shuffles the response
+    too. The null distribution is the same, but for a given `seed` each
+    replicate's statistic, and so a simulated p-value, can differ from 0.5.x.
+  - (b) To get the 0.5.x numbers for a seed, pass the explanatory variable:
+    `generate(type="permute", variables="<explanatory>")`.
+  - (c) Why: R `infer` permutes the response by default, and the statistics
+    of `calculate()` now match the replicates that `to_frame()` shows.
+- **`hypothesize(null="point", p=...)` then `generate()` with no `type` now
+  draws** (see Fixed). Code that relied on the old bootstrap can pass
+  `type="bootstrap"`, though a bootstrap is not a null distribution for `p`.
+
+### Added
+
+- **Tests from mutation testing** (`mutmut`, 8,635 mutants of the whole
+  package; 1,626 survived the first run): eight `tests/test_mutants_*.py`
+  files pin rules that no test checked before, from the numeric code to the
+  plots' bars, curves, shaded ranges, labels, and default colors. Each gap was
+  confirmed by applying the mutant and seeing a test fail. The survivors left
+  change nothing a user can see (for example, a default argument written out).
+  The triage found the bugs listed under Fixed.
+- **`get_confidence_interval(type="bootstrap-t")`** (also `"studentized"`): the
+  bootstrap-t interval for a bootstrap of a `mean`, `prop`, `diff in means`, or
+  `diff in props`. R `infer` does not have it. `calculate()` on bootstrap
+  replicates now keeps each replicate's standard error, from the same resampled
+  rows as its statistic, in `Distribution.replicate_se`; the `data` frame is
+  unchanged. Pass the observed statistic from `calculate()` as
+  `point_estimate`. Replicates with a standard error of 0 are dropped with a
+  warning. In a simulation on ChiSq(1) samples of 15, it covered the mean 93.7%
+  of the time against 85.7% for the percentile interval.
+- **Bayesian posteriors** (not in R): `posterior_grid()` builds a posterior on a
+  grid of candidate values (one or more parameters; `likelihood=` or
+  `log_likelihood=`, any `prior=`), with `credible_interval()`, `prob_above()`,
+  `prob_below()`, `mean()`, `marginal()`, and `edge_weight()`. It uses the
+  book's rules: an interval end is the first candidate where the running total
+  reaches the tail. `beta_posterior()` and `normal_posterior()` give the exact
+  posterior of a share and of a mean, to check a grid against.
+- **`generate(type="bayesian bootstrap")`** (Rubin, 1981; also `"bayesian"`):
+  each replicate weights the rows with a flat Dirichlet draw. `calculate()`
+  supports `mean`, `prop`, `diff in means`, `diff in props`, `slope`, and
+  `correlation`; `get_confidence_interval()` gives a credible interval, and the
+  new `Distribution.prob_above()` and `prob_below()` give the probability of a
+  claim. `get_p_value()` and `hypothesize()` refuse it, as it is not a null
+  distribution. New guide: "Bayesian posteriors".
+
+### Fixed
+
+- **GLM profile intervals match R where the refits are delicate.** Each
+  profile step now refits the model as R's `glm.fit()` does: from the last
+  step's linear predictor (`etastart`), with R's iterations, step-halving, and
+  logit thresholds at eta of plus or minus 30. A Gamma model with its default
+  inverse link gave an intercept upper end of 0.547 where R gives 0.480, and a
+  nearly separated logistic model could fail. Found by mutation testing.
+- **`tidy_summary()` of a numeric column with one value** gives `sd` as
+  missing, as R does; it raised a `TypeError`. A column with only missing
+  values is now a clear error (R stops too).
+- **`t_stat()` checks `conf_level`**, as R infer does, and `t_test()` uses R
+  infer's message for it ("The `conf_level` argument must be a number between 0
+  and 1."). `prop_test()` now refuses a `conf_level` outside 0 to 1 with R
+  `prop.test()`'s message; it returned `NaN` or a meaningless interval.
+- **`calculate()` names an unknown statistic** ("Unknown stat 'foo'") also when
+  there is no explanatory variable; it said that one was required.
+- **`hypothesize(null="point", p=...)` then `generate()` with no `type` now
+  draws**, as R does. It made a bootstrap, so the null distribution sat on the
+  observed proportion, not on `p` (0.80 in place of 0.50 in one example), and
+  its p-values were wrong. A point null on `mu`, `med`, or `sigma` still
+  bootstraps.
+- **`View()` takes a pandas Series or Index.** It raised a polars error
+  (`invalid dtype: expected 'Struct'`); it now shows a one-column table.
+- **Works with polars 2.** polars 2.0 removed `.cat.get_categories()`, so a
+  Categorical explanatory variable raised an error. The category order now
+  comes from the physical codes, which gives the same order on polars 1. The
+  full suite passes on statsmodels 0.15.0, polars 2.2.0, numpy 2.6.0, scipy
+  1.18.1, and pandas 3.1.2 as well as on `uv.lock`.
+- **Regression tables keep R's term order under statsmodels 0.15.** statsmodels
+  0.15.0 renamed `data.design_info` to `data.model_spec`, and a fallback then
+  put categorical terms first. A new `design_info()` helper reads either name.
+
 ## 0.5.3 (2026-12-30)
 
 ### Added

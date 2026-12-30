@@ -93,6 +93,8 @@ def compute_statistic(
     """
     if callable(stat):
         return float(stat(response, explanatory))
+    if stat not in SUPPORTED_STATS:
+        raise ValueError(f"Unknown stat {stat!r}. Supported: {', '.join(sorted(SUPPORTED_STATS))}")
 
     n = response.shape[0]
 
@@ -182,7 +184,60 @@ def compute_statistic(
     if stat == "Chisq":  # chi-square statistic of independence (cat ~ cat)
         return _chisq_independence(response, explanatory)
 
-    raise ValueError(f"Unknown stat {stat!r}. Supported: {', '.join(sorted(SUPPORTED_STATS))}")
+    # Every supported statistic returns above; unknown ones are refused at the top.
+    raise AssertionError(f"unhandled stat {stat!r}")  # pragma: no cover
+
+
+# Statistics that a Bayesian bootstrap can weight (Rubin, 1981).
+WEIGHTED_STATS = frozenset(
+    {"mean", "prop", "diff in means", "diff in props", "slope", "correlation"}
+)
+
+
+def compute_weighted_statistic(
+    response: np.ndarray,
+    explanatory: np.ndarray | None,
+    weights: np.ndarray,
+    stat,
+    *,
+    success: object | None = None,
+    order: tuple[object, object] | None = None,
+) -> float:
+    """A statistic with row weights that add up to 1 (one Bayesian bootstrap draw).
+
+    Each statistic is the plug-in value for the weighted rows: a weighted mean,
+    a weighted share of ``success``, group means (or shares) weighted within each
+    group, or the weighted least-squares slope and weighted correlation.
+    """
+    if not isinstance(stat, str) or stat not in WEIGHTED_STATS:
+        raise ValueError(
+            "A Bayesian bootstrap supports stat 'mean', 'prop', 'diff in means', "
+            f"'diff in props', 'slope', or 'correlation', not {stat!r}"
+        )
+    w = np.asarray(weights, dtype=float)
+    if stat in ("mean", "prop"):
+        y = (response == success).astype(float) if stat == "prop" else response.astype(float)
+        return float(np.sum(w * y) / np.sum(w))
+    if explanatory is None:
+        raise ValueError(f"stat {stat!r} requires an explanatory variable")
+    if stat in ("diff in means", "diff in props"):
+        y = (response == success).astype(float) if stat == "diff in props" else response
+        y = y.astype(float)
+        means = []
+        for level in order:
+            in_group = explanatory == level
+            means.append(np.sum(w[in_group] * y[in_group]) / np.sum(w[in_group]))
+        return float(means[0] - means[1])
+    x = explanatory.astype(float)
+    y = response.astype(float)
+    xm = np.sum(w * x) / np.sum(w)
+    ym = np.sum(w * y) / np.sum(w)
+    sxy = np.sum(w * (x - xm) * (y - ym))
+    sxx = np.sum(w * (x - xm) ** 2)
+    if stat == "slope":
+        return float(sxy / sxx)
+    syy = np.sum(w * (y - ym) ** 2)
+    return float(sxy / np.sqrt(sxx * syy))
 
 
 def _anova_f(y: np.ndarray, group: np.ndarray) -> float:

@@ -75,6 +75,21 @@ def _clean_term(term: str, delim: str = "-") -> str:
     return re.sub(r"\[T\.(.*?)\]", lambda m: f"{delim}{m.group(1)}", term)
 
 
+def design_info(model):
+    """The patsy ``DesignInfo`` of a formula fit, or ``None``.
+
+    statsmodels 0.14 keeps it at ``model.data.design_info``; 0.15 moved it to
+    ``model.data.model_spec``. Without it, the terms would silently keep
+    statsmodels' order (categorical terms first), unlike R.
+    """
+    data = model.model.data
+    for name in ("design_info", "model_spec"):
+        info = getattr(data, name, None)
+        if info is not None and hasattr(info, "term_slices"):
+            return info
+    return None
+
+
 def _r_column_order(model) -> list[int] | None:
     """Positions of the coefficients in R's order, or ``None`` to keep them.
 
@@ -84,7 +99,7 @@ def _r_column_order(model) -> list[int] | None:
     """
     if not _has_formula_frame(model):
         return None
-    design = getattr(model.model.data, "design_info", None)
+    design = design_info(model)
     if design is None:  # pragma: no cover - formula fits always carry it
         return None
     from patsy import ModelDesc
@@ -172,7 +187,6 @@ def _profile_conf_int(model, level: float) -> np.ndarray:
     gives R's numbers, not only the exact crossing (they differ in the fifth
     decimal place).
     """
-    import statsmodels.api as sm
     from scipy.stats import chi2, f
 
     glm = model.model
@@ -181,6 +195,7 @@ def _profile_conf_int(model, level: float) -> np.ndarray:
     offset = getattr(glm, "offset", None)
     base_offset = np.zeros_like(endog) if offset is None else np.asarray(offset, dtype=float)
     weights = getattr(glm, "freq_weights", None)
+    prior = np.ones_like(endog) if weights is None else np.asarray(weights, dtype=float)
     params = np.asarray(model.params, dtype=float)
     bse = np.asarray(model.bse, dtype=float)
     dev0 = float(model.deviance)
@@ -202,17 +217,18 @@ def _profile_conf_int(model, level: float) -> np.ndarray:
         bs = [params[j]]
         for sgn in (-1, 1):
             step, z = 0, 0.0
+            # R starts each direction from the full fit's linear predictor and
+            # each refit from the one before (`etastart = LP`), with glm.fit's
+            # own iterations; near separation or an invalid region, another
+            # start or another fitter stops elsewhere and gives other numbers.
+            lp = exog @ params + base_offset
             while (step := step + 1) < 10 and abs(z) < zmax:
                 bi = params[j] + sgn * step * step_size * bse[j]
                 off = base_offset + bi * exog[:, j]
                 if others.shape[1] == 0:
                     dev = float(fam.deviance(endog, fam.link.inverse(off), freq_weights=weights))
                 else:
-                    dev = float(
-                        sm.GLM(endog, others, family=fam, offset=off, freq_weights=weights)
-                        .fit()
-                        .deviance
-                    )
+                    dev, lp = _r_glm_fit(others, endog, prior, off, fam, lp)
                 z = sgn * np.sqrt(max((dev - dev0) / dispersion, 0.0))
                 zs.append(z)
                 bs.append(bi)
@@ -224,6 +240,92 @@ def _profile_conf_int(model, level: float) -> np.ndarray:
         sx, sy = _fmm_spline(ux, uz, 3 * ux.size)
         out[j] = _approx(sy, sx, cutoff)
     return out
+
+
+def _valid_eta_mu(fam, eta: np.ndarray, mu: np.ndarray) -> bool:
+    """R's ``family$valideta(eta) && family$validmu(mu)``. An inverse link's
+    invalid eta (0, or below 0 for 1/mu^2) gives a mu that is not finite or not
+    above 0, so the checks on mu cover it."""
+    import statsmodels.api as sm
+
+    if not (np.all(np.isfinite(eta)) and np.all(np.isfinite(mu))):
+        return False
+    if isinstance(fam, sm.families.Binomial):
+        return bool(np.all((mu > 0) & (mu < 1)))
+    if isinstance(fam, sm.families.Gaussian):
+        return True
+    return bool(np.all(mu > 0))
+
+
+_EPS = float(np.finfo(float).eps)
+
+
+def _r_linkinv_mu_eta(link, eta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``linkinv(eta)`` and ``mu.eta(eta)`` as R computes them. R's logit link
+    thresholds eta at -30 and 30 (C_logit_linkinv, C_logit_mu_eta), so mu stays
+    inside (0, 1); statsmodels' gives exactly 1 past about 37."""
+    import statsmodels.api as sm
+
+    if isinstance(link, sm.families.links.Logit):
+        big = np.abs(eta) > 30
+        tmp = np.where(eta < -30, _EPS, np.where(eta > 30, 1 / _EPS, np.exp(np.clip(eta, -30, 30))))
+        mu = tmp / (1 + tmp)
+        e = np.exp(np.clip(eta, -30, 30))
+        return mu, np.where(big, _EPS, e / (1 + e) ** 2)
+    mu = link.inverse(eta)
+    return mu, 1.0 / link.deriv(mu)
+
+
+def _r_glm_fit(
+    x: np.ndarray,
+    y: np.ndarray,
+    prior: np.ndarray,
+    offset: np.ndarray,
+    fam,
+    etastart: np.ndarray,
+    epsilon: float = 1e-8,
+    maxit: int = 25,
+) -> tuple[float, np.ndarray]:
+    """The deviance and linear predictor of R's ``glm.fit()`` started at ``etastart``.
+
+    A port of its iterations: weighted least squares on the working response,
+    step-halving back toward the last coefficients when the deviance is not
+    finite or eta or mu leaves the family's valid region, and R's stopping rule
+    ``|dev - devold| / (|dev| + 0.1) < epsilon`` within ``maxit`` iterations
+    (``glm.control()`` defaults). Used for profile intervals only.
+    """
+    link = fam.link
+    eta = np.asarray(etastart, dtype=float)
+    mu, mu_eta = _r_linkinv_mu_eta(link, eta)
+    devold = float(fam.deviance(y, mu, freq_weights=prior))
+    coefold = None
+    coef = None
+    for _ in range(maxit):
+        good = (prior > 0) & (mu_eta != 0)
+        z = (eta - offset)[good] + (y - mu)[good] / mu_eta[good]
+        w = np.sqrt(prior[good] * mu_eta[good] ** 2 / fam.variance(mu[good]))
+        start = np.linalg.lstsq(x[good] * w[:, None], z * w, rcond=None)[0]
+        eta = x @ start + offset
+        mu, mu_eta = _r_linkinv_mu_eta(link, eta)
+        dev = float(fam.deviance(y, mu, freq_weights=prior))
+        halvings = 0
+        while not (np.isfinite(dev) and _valid_eta_mu(fam, eta, mu)):
+            if coefold is None or halvings == maxit:
+                raise ValueError(
+                    "No valid set of coefficients was found for a profile interval "
+                    "(R: 'no valid set of coefficients has been found')."
+                )
+            halvings += 1
+            start = (start + coefold) / 2
+            eta = x @ start + offset
+            mu, mu_eta = _r_linkinv_mu_eta(link, eta)
+            dev = float(fam.deviance(y, mu, freq_weights=prior))
+        if abs(dev - devold) / (abs(dev) + 0.1) < epsilon:
+            coef = start
+            break
+        devold = dev
+        coef = coefold = start
+    return dev, x @ coef + offset
 
 
 def _fixed_dispersion(model) -> bool:
@@ -620,6 +722,10 @@ def tidy_summary(
         empty = {k: None for k in ("min", "Q1", "mean", "median", "Q3", "max", "sd")}
         if kind == "numeric":
             s = series.drop_nulls().cast(pl.Float64)
+            if s.len() == 0:
+                # R stops too (quantile() of only missing values).
+                raise ValueError(f"Column `{col}` has only missing values, so it has no summary.")
+            sd = s.std()  # None for one value: R's sd() gives NA
             numeric_rows.append(
                 {
                     "column": col,
@@ -632,7 +738,7 @@ def tidy_summary(
                     "median": _r(float(s.median())),
                     "Q3": _r(float(s.quantile(0.75, interpolation=interpolation))),
                     "max": _r(float(s.max())),
-                    "sd": _r(float(s.std())),
+                    "sd": None if sd is None else _r(float(sd)),
                 }
             )
             continue

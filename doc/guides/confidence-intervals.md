@@ -36,7 +36,7 @@ boot = (
 )
 ```
 
-## Confidence intervals — three methods
+## Confidence intervals — four methods
 
 ```{code-cell} python
 # Percentile method (default)
@@ -50,6 +50,24 @@ get_confidence_interval(boot, level=0.95, type="se", point_estimate=point)
 # Bias-corrected
 get_confidence_interval(boot, level=0.95, type="bias-corrected", point_estimate=point)
 ```
+
+### Bootstrap-t (not in R `infer`)
+
+The bootstrap-t (studentized) interval suits skewed data better than the
+percentile and SE methods. Each replicate gives a t value, its statistic minus
+the observed one, divided by the standard error of that same resample. The
+interval puts the 2.5th and 97.5th percentiles of those t values in place of
+the t distribution's critical values. Give the observed statistic itself from
+`calculate()`, not a number, because the interval also needs its standard error:
+
+```{code-cell} python
+observed = almonds.specify(response="weight").calculate(stat="mean")
+get_confidence_interval(boot, level=0.95, type="bootstrap-t", point_estimate=observed)
+```
+
+It works for a bootstrap of a `mean`, `prop`, `diff in means`, or
+`diff in props`. A replicate with a standard error of 0 (every row the same)
+has no t value; it is dropped with a warning.
 
 Distribution objects also expose the getter as a method:
 

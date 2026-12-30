@@ -18,7 +18,65 @@ _TYPES = {
     "bias-corrected": "bias-corrected",
     "bias_corrected": "bias-corrected",
     "bc": "bias-corrected",
+    "bootstrap-t": "bootstrap-t",
+    "bootstrap_t": "bootstrap-t",
+    "studentized": "bootstrap-t",
 }
+
+_TYPE_ERROR = "type must be 'percentile', 'se', 'bias-corrected', or 'bootstrap-t'"
+
+
+def _bootstrap_t(distribution: Distribution, level: float, point_estimate) -> tuple[float, float]:
+    """The bootstrap-t (studentized) interval. Not in R infer.
+
+    Each replicate gives ``t_b = (stat_b - estimate) / se_b``, with ``se_b`` from
+    the same resampled rows as ``stat_b``. With ``q_lo`` and ``q_hi`` the
+    ``(1-level)/2`` and ``(1+level)/2`` quantiles of the ``t_b``, the interval is
+    ``estimate - q_hi * se`` to ``estimate - q_lo * se``: the low quantile sets
+    the upper end. Replicates with no finite ``t_b`` (``se_b`` is 0 or missing)
+    are dropped with a warning.
+    """
+    from .core import ObservedStatistic
+
+    if not 0 < level < 1:
+        raise ValueError("The value of `level` must be between 0 and 1, non-inclusive.")
+    if not isinstance(point_estimate, ObservedStatistic):
+        raise ValueError(
+            "type='bootstrap-t' needs `point_estimate` from calculate() on the "
+            "observed data (it carries the standard error), not a number"
+        )
+    if distribution.replicate_se is None:
+        raise ValueError(
+            "type='bootstrap-t' needs a bootstrap distribution of a 'mean', 'prop', "
+            "'diff in means', or 'diff in props' from generate(type='bootstrap')"
+        )
+    if point_estimate.se is None or point_estimate.stat != distribution.stat:
+        raise ValueError(
+            f"`point_estimate` must be the observed {distribution.stat!r}, "
+            f"not {point_estimate.stat!r}"
+        )
+    estimate = float(point_estimate.value)
+    se = float(point_estimate.se)
+    if not (np.isfinite(estimate) and np.isfinite(se) and se > 0):
+        return float("nan"), float("nan")
+    stats = np.asarray(distribution.stats, dtype=float)
+    ses = np.asarray(distribution.replicate_se, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_values = (stats - estimate) / ses
+    usable = np.isfinite(t_values)
+    dropped = int((~usable).sum())
+    if dropped:
+        warnings.warn(
+            f"{dropped} replicates had a standard error of 0 or a missing value and "
+            "were removed when calculating the bootstrap-t interval.",
+            UserWarning,
+            stacklevel=4,
+        )
+    t_values = t_values[usable]
+    if t_values.size == 0:
+        return float("nan"), float("nan")
+    q_lo, q_hi = np.quantile(t_values, [(1 - level) / 2, (1 + level) / 2])
+    return float(estimate - q_hi * se), float(estimate - q_lo * se)
 
 
 def _remove_missing(stats: np.ndarray) -> np.ndarray:
@@ -42,7 +100,12 @@ def _interval(stats: np.ndarray, level: float, type: str, point_estimate) -> tup
         raise ValueError("The value of `level` must be between 0 and 1, non-inclusive.")
     kind = _TYPES.get(type)
     if kind is None:
-        raise ValueError("type must be 'percentile', 'se', or 'bias-corrected'")
+        raise ValueError(_TYPE_ERROR)
+    if kind == "bootstrap-t":
+        raise ValueError(
+            "type='bootstrap-t' needs a bootstrap distribution from calculate() "
+            "(not fit() or assume())"
+        )
     if kind != "percentile" and point_estimate is None:
         raise ValueError(f"type={type!r} requires `point_estimate`")
     stats = _remove_missing(np.asarray(stats, dtype=float))
@@ -85,6 +148,10 @@ def get_confidence_interval(
       bootstrap distribution (requires ``point_estimate``).
     - ``type="bias-corrected"``: R infer's bias-corrected percentiles (requires
       ``point_estimate``).
+    - ``type="bootstrap-t"`` (also ``"studentized"``): the bootstrap-t interval,
+      for a bootstrap of a ``mean``, ``prop``, ``diff in means``, or
+      ``diff in props``. ``point_estimate`` must be the observed statistic from
+      ``calculate()``, which carries its standard error. Not in R infer.
 
     For an ``assume()`` distribution the interval is theory-based (``type="se"``)
     and ``point_estimate`` must be the observed statistic from ``calculate()``.
@@ -97,9 +164,11 @@ def get_confidence_interval(
         return get_fit_confidence_interval(
             distribution, level=level, type=type, point_estimate=point_estimate
         )
-    lower, upper = _interval(
-        distribution.stats, level, "percentile" if type is None else type, point_estimate
-    )
+    kind = "percentile" if type is None else type
+    if _TYPES.get(kind) == "bootstrap-t":
+        lower, upper = _bootstrap_t(distribution, level, point_estimate)
+    else:
+        lower, upper = _interval(distribution.stats, level, kind, point_estimate)
     return pl.DataFrame({"lower_ci": [lower], "upper_ci": [upper]})
 
 

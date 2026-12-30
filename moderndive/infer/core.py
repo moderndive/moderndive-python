@@ -54,13 +54,14 @@ def _levels(series) -> list:
     if not isinstance(series, pl.Series):
         series = pl.Series(series)
     present = series.drop_nulls().unique().to_list()
-    if isinstance(series.dtype, pl.Enum | pl.Categorical):
-        cats = (
-            list(series.dtype.categories)
-            if isinstance(series.dtype, pl.Enum)
-            else series.cat.get_categories().to_list()
-        )
-        return [c for c in cats if c in present]
+    if isinstance(series.dtype, pl.Enum):
+        return [c for c in series.dtype.categories if c in present]
+    if isinstance(series.dtype, pl.Categorical):
+        # Category order is the order of the physical codes. (polars 2 removed
+        # .cat.get_categories(); this gives the same order on polars 1.)
+        values = series.drop_nulls()
+        coded = pl.DataFrame({"v": values, "p": values.to_physical()})
+        return coded.unique("v").sort("p")["v"].to_list()
     return sorted(present)
 
 
@@ -111,26 +112,39 @@ def _check_order(spec: Specification, stat, order):
     return order
 
 
-def _standard_error(spec: Specification, stat, order) -> float | None:
-    """The standard error R infer attaches to an observed statistic (for
-    theory-based intervals): mean, prop, diff in means, diff in props."""
-    if stat not in ("mean", "prop", "diff in means", "diff in props"):
-        return None
-    resp = spec._response_values
+_SE_STATS = ("mean", "prop", "diff in means", "diff in props")
+
+
+def _se_of(resp: np.ndarray, expl: np.ndarray | None, stat, success, order) -> float:
+    """The standard error of ``stat`` computed from these rows (for one sample,
+    or for one bootstrap resample). ``stat`` must be in ``_SE_STATS``."""
     if stat == "mean":
         x = resp.astype(float)
+        if x.size < 2:
+            return float("nan")
         return float(np.std(x, ddof=1) / np.sqrt(x.size))
     if stat == "prop":
-        p = float(np.mean(resp == spec.success))
+        p = float(np.mean(resp == success))
         return float(np.sqrt(p * (1 - p) / resp.size))
-    expl = spec._explanatory_values
     groups = [resp[expl == g] for g in order]
     if stat == "diff in means":
+        if min(g.size for g in groups) < 2:
+            return float("nan")
         return float(np.sqrt(sum(np.var(g.astype(float), ddof=1) / g.size for g in groups)))
-    props = [float(np.mean(g == spec.success)) for g in groups]
+    if min(g.size for g in groups) == 0:
+        return float("nan")
+    props = [float(np.mean(g == success)) for g in groups]
     return float(
         np.sqrt(sum(abs(p * (1 - p) / g.size) for p, g in zip(props, groups, strict=True)))
     )
+
+
+def _standard_error(spec: Specification, stat, order) -> float | None:
+    """The standard error R infer attaches to an observed statistic (for
+    theory-based intervals): mean, prop, diff in means, diff in props."""
+    if not isinstance(stat, str) or stat not in _SE_STATS:
+        return None
+    return _se_of(spec._response_values, spec._explanatory_values, stat, spec.success, order)
 
 
 def _parse_formula(formula: str) -> tuple[str, str | None]:
@@ -414,7 +428,12 @@ class Hypothesis:
         seed: int | None = None,
     ) -> GeneratedReplicates:
         if type is None:
-            type = "bootstrap" if self.null == "point" else "permute"
+            # R's hypothesize() sets the type: a draw for a point null on p, a
+            # bootstrap for one on mu, med, or sigma, else a permutation.
+            if self.null == "point":
+                type = "draw" if self.p is not None else "bootstrap"
+            else:
+                type = "permute"
         return _generate(
             self.spec, hypothesis=self, reps=reps, type=type, variables=variables, seed=seed
         )
@@ -446,7 +465,8 @@ class GeneratedReplicates:
     ``plans`` holds one numpy array per replicate:
     - bootstrap: row indices (with replacement) into the data,
     - permute: a permutation of the row positions (used to shuffle a column),
-    - draw: a simulated response array under a point null proportion.
+    - draw: a simulated response array under a point null proportion,
+    - bayesian bootstrap: row weights from a flat Dirichlet distribution.
     """
 
     spec: Specification
@@ -479,6 +499,8 @@ class GeneratedReplicates:
         for i, plan in enumerate(self.plans, start=1):
             if self.type == "bootstrap":
                 block = base[plan.tolist()]
+            elif self.type == "bayesian bootstrap":
+                block = base.with_columns(pl.Series("weight", plan))
             elif self.type == "permute" and self.null == "paired independence":
                 block = base.with_columns(pl.Series(spec.response, spec._response_values * plan))
             elif self.type == "permute":
@@ -518,9 +540,21 @@ class GeneratedReplicates:
             resp_full = spec._response_values
         expl_full = spec._explanatory_values
         paired = self.null == "paired independence"
+        # Bootstrap-t needs each replicate's standard error from the SAME rows as
+        # its statistic: drawing the two separately loses the dependence that the
+        # method corrects for (it shows only on skewed data).
+        keep_se = self.type == "bootstrap" and isinstance(stat, str) and stat in _SE_STATS
 
         values = []
+        ses = []
         for plan in self.plans:
+            if self.type == "bayesian bootstrap":
+                values.append(
+                    _stats.compute_weighted_statistic(
+                        resp_full, expl_full, plan, stat, success=spec.success, order=order
+                    )
+                )
+                continue
             if self.type == "bootstrap":
                 resp = resp_full[plan]
                 expl = None if expl_full is None else expl_full[plan]
@@ -528,8 +562,10 @@ class GeneratedReplicates:
                 resp = resp_full * plan  # randomly flip the sign of each difference
                 expl = None
             elif self.type == "permute":
-                if self.variables is not None and self.variables == spec.response:
-                    resp = resp_full[plan]  # permute the response instead of the explanatory
+                # R permutes the response unless `variables` names the
+                # explanatory, as to_frame() and fit() do.
+                if self.variables is None or self.variables == spec.response:
+                    resp = resp_full[plan]
                     expl = expl_full
                 else:
                     resp = resp_full
@@ -549,6 +585,8 @@ class GeneratedReplicates:
                     sigma=self.hyp_sigma,
                 )
             )
+            if keep_se:
+                ses.append(_se_of(resp, expl, stat, spec.success, order))
         df = pl.DataFrame(
             {
                 "replicate": np.arange(1, len(values) + 1, dtype=np.int64),
@@ -559,7 +597,14 @@ class GeneratedReplicates:
         from .theoretical import theory_of
 
         theory = theory_of(spec.data, spec.response, spec.explanatory)
-        return Distribution(data=df, stat=label, null=self.null, type=self.type, theory=theory)
+        return Distribution(
+            data=df,
+            stat=label,
+            null=self.null,
+            type=self.type,
+            theory=theory,
+            replicate_se=np.asarray(ses, dtype=float) if keep_se else None,
+        )
 
     # --- multiple regression ---------------------------------------------
     def fit(
@@ -665,7 +710,9 @@ def _freedman_lane(gen: GeneratedReplicates, family, weights, offset, kwargs) ->
     pinv_x = np.linalg.pinv(X)
     estimates = np.empty((len(gen.plans), X.shape[1]))
     all_cols = np.arange(X.shape[1])
-    for name, sl in model.model.data.design_info.term_name_slices.items():
+    from ..modeling import design_info
+
+    for name, sl in design_info(model).term_name_slices.items():
         if name == "Intercept":
             y_star = y[perms]
         else:
@@ -706,8 +753,17 @@ def _generate(
 ) -> GeneratedReplicates:
     if type == "simulate":  # infer accepts "simulate" as an alias for "draw"
         type = "draw"
-    if type not in ("bootstrap", "permute", "draw"):
-        raise ValueError("type must be 'bootstrap', 'permute', 'draw', or 'simulate'")
+    if type in ("bayesian", "bayesian_bootstrap"):
+        type = "bayesian bootstrap"
+    if type not in ("bootstrap", "permute", "draw", "bayesian bootstrap"):
+        raise ValueError(
+            "type must be 'bootstrap', 'permute', 'draw', 'simulate', or 'bayesian bootstrap'"
+        )
+    if type == "bayesian bootstrap" and hypothesis is not None:
+        raise ValueError(
+            "type='bayesian bootstrap' gives a posterior, not a null distribution: "
+            "use it without hypothesize()"
+        )
     if variables is not None and variables not in (spec.response, spec.explanatory):
         raise ValueError(f"variables={variables!r} must be the response or explanatory variable.")
     rng = _resample.make_rng(seed)
@@ -729,6 +785,11 @@ def _generate(
             raise ValueError("type='permute' requires an explanatory variable")
         for _ in range(reps):
             plans.append(rng.permutation(n))
+    elif type == "bayesian bootstrap":
+        # Rubin (1981): each replicate weights the rows with a draw from a flat
+        # Dirichlet distribution, in place of resampling them.
+        for _ in range(reps):
+            plans.append(rng.dirichlet(np.ones(n)))
     elif type == "draw":
         if hypothesis is None or hypothesis.p is None:
             raise ValueError("type='draw' requires hypothesize(null='point', p=...)")
@@ -809,6 +870,10 @@ class Distribution:
     # (name, df, df2); see moderndive.infer.theoretical.theory_of(). Used by
     # visualize(method="theoretical" | "both").
     theory: tuple | None = None
+    # Each replicate's standard error, computed from the same resampled rows as
+    # its statistic (bootstrap of a mean, prop, diff in means, or diff in props
+    # only; else None). Used by type="bootstrap-t" intervals. Not in R infer.
+    replicate_se: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     @property
     def stats(self) -> np.ndarray:
@@ -837,6 +902,23 @@ class Distribution:
         from .viz import visualize
 
         return visualize(self, bins=bins, **kwargs)
+
+    def _posterior_stats(self) -> np.ndarray:
+        if self.type != "bayesian bootstrap":
+            raise ValueError(
+                "prob_above() and prob_below() need a posterior: "
+                "generate(type='bayesian bootstrap')"
+            )
+        return self.stats
+
+    def prob_above(self, value: float) -> float:
+        """The posterior probability that the statistic is above ``value``
+        (the share of Bayesian bootstrap draws above it). Not in R infer."""
+        return float(np.mean(self._posterior_stats() > value))
+
+    def prob_below(self, value: float) -> float:
+        """The posterior probability that the statistic is below ``value``."""
+        return float(np.mean(self._posterior_stats() < value))
 
     # infer-parity aliases.
     def get_pvalue(self, obs_stat, direction: str) -> pl.DataFrame:

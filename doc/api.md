@@ -42,6 +42,20 @@
    :members:
 ```
 
+## Bayesian posteriors
+
+Not in R. A Bayesian bootstrap is `generate(type="bayesian bootstrap")`.
+
+```{eval-rst}
+.. autofunction:: moderndive.posterior_grid
+.. autofunction:: moderndive.beta_posterior
+.. autofunction:: moderndive.normal_posterior
+.. autoclass:: moderndive.bayes.GridPosterior
+   :members:
+.. autoclass:: moderndive.bayes.Posterior
+   :members:
+```
+
 ## Regression & summary helpers
 
 ```{eval-rst}

@@ -28,7 +28,11 @@ and discoverable.
   distribution with `NaN` statistics is an error, as in R.
 - **Theory-based p-values** from `assume()` respect `direction` for every
   distribution, including `F` and `Chisq`, as R `infer` does. (A right-tail
-  test is what you almost always want for these two.)
+  test is what you almost always want for these two.) One intentional
+  difference: a two-sided theory p-value takes the upper tail from the survival
+  function, `2 * min(cdf, sf)`. R `infer` 1.1.0 uses `1 - cdf`, which returns 0
+  when the statistic is far in the upper tail (tidymodels/infer#573). The two
+  agree for every p-value above about 1e-16.
 - **Confidence intervals:** the bias-corrected interval counts statistics equal
   to the estimate (R's `<=`), percentile intervals use R's default quantile
   (type 7) for `fit()` terms too, and `NaN` statistics are dropped with R's

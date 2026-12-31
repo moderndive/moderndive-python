@@ -288,8 +288,7 @@ def assume(*args, distribution: str | None = None, df: object | None = None):
 
     spec = getattr(x, "spec", x)  # a Hypothesis carries its Specification
     data, response, explanatory = spec.data, spec.response, spec.explanatory
-    if isinstance(data, pl.DataFrame) is False:
-        data = pl.from_pandas(data)
+    # specify() has made the data a polars frame.
     kind = _theory_type(data, response, explanatory)
     allowed = {
         "F": ("ANOVA",),

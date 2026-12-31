@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 import polars as pl
 
-from .._messaging import inform
+from .._messaging import check_columns, check_data_frame, helpful_error, inform, looks_like_percent
 from .core import _levels, _parse_formula
 
 _GREATER = {"greater", "right"}
@@ -28,8 +28,42 @@ def _resolve(formula, response, explanatory):
     return response, explanatory
 
 
-def _frame(data) -> pl.DataFrame:
+def _frame(data, fn_name: str = "this test") -> pl.DataFrame:
+    data = check_data_frame(data, fn_name)
     return data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+
+
+def _prepare(fn_name: str, data, formula, response, explanatory):
+    """The data as polars plus the response and explanatory names, checked:
+    a data frame, a response given, and every name a column (with hints)."""
+    data = _frame(data, fn_name)
+    if formula is not None and not isinstance(formula, str):
+        raise TypeError(
+            helpful_error(
+                f"`formula` must be a string, not a {type(formula).__name__}.",
+                'Put quotes around it: formula="score ~ gender".',
+            )
+        )
+    resp, expl = _resolve(formula, response, explanatory)
+    if resp is None:
+        raise ValueError(
+            helpful_error(
+                f"{fn_name}() needs a `response` or a `formula`.",
+                f'For example {fn_name}(df, response="score") or {fn_name}(df, formula="score ~ gender").',
+            )
+        )
+    check_columns(data, [c for c in (resp, expl) if c is not None])
+    return data, resp, expl
+
+
+def _check_number(value, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.number)):
+        raise TypeError(
+            helpful_error(
+                f"`{name}` must be a number, not a {type(value).__name__} ({value!r}).",
+                f'Leave out the quotes: {name}=4, not {name}="4".',
+            )
+        )
 
 
 def _alternative(alternative: str) -> tuple[str, str]:
@@ -40,7 +74,12 @@ def _alternative(alternative: str) -> tuple[str, str]:
         return "greater", "greater"
     if alternative in _LESS:
         return "less", "less"
-    raise ValueError('alternative must be "two-sided", "greater", or "less"')
+    raise ValueError(
+        helpful_error(
+            'alternative must be "two-sided", "greater", or "less"',
+            f'It was {alternative!r}. Match the alternative hypothesis: "greater" for a mean above mu.',
+        )
+    )
 
 
 def _warn_small_expected(expected) -> None:
@@ -55,7 +94,11 @@ def _default_order(sub: pl.DataFrame, expl: str, order):
     if order is None:
         if len(levels) != 2:
             raise ValueError(
-                f"{expl!r} needs exactly two levels for this test; it has {len(levels)}."
+                helpful_error(
+                    f"{expl!r} needs exactly two levels for this test; it has {len(levels)}.",
+                    f'Keep two groups first, for example df.filter(pl.col("{expl}").is_in([...]))'
+                    ", or pass order=(level1, level2).",
+                )
             )
         a, b = str(levels[0]), str(levels[1])
         warnings.warn(
@@ -69,10 +112,21 @@ def _default_order(sub: pl.DataFrame, expl: str, order):
         return levels[0], levels[1]
     order = tuple(order)
     if len(order) != 2:
-        raise ValueError("`order` is expecting only two entries.")
+        raise ValueError(
+            helpful_error(
+                "`order` is expecting only two entries.",
+                f'Name both groups, first minus second: order=("{levels[0]}", "{levels[-1]}").',
+            )
+        )
     for level in order:
         if level not in levels:
-            raise ValueError(f"{level} is not a level of the explanatory variable.")
+            shown = ", ".join(repr(lv) for lv in levels[:10])
+            raise ValueError(
+                helpful_error(
+                    f"{level} is not a level of the explanatory variable.",
+                    f"The levels of `{expl}` are {shown}; capital letters count.",
+                )
+            )
     return order
 
 
@@ -101,8 +155,16 @@ def t_test(
 
     _check_conf_level(conf_level)
     label, alt = _alternative(alternative)
-    data = _frame(data)
-    resp, expl = _resolve(formula, response, explanatory)
+    _check_number(mu, "mu")
+    data, resp, expl = _prepare("t_test", data, formula, response, explanatory)
+    if not data.schema[resp].is_numeric():
+        raise ValueError(
+            helpful_error(
+                f"t_test() needs a numeric response, and `{resp}` holds text.",
+                'Put the numeric variable on the left of ~: formula="score ~ gender".',
+                f"For a proportion of `{resp}`, use prop_test().",
+            )
+        )
     if expl is None:
         x = data[resp].drop_nulls().to_numpy().astype(float)
         if x.size < 2:
@@ -214,8 +276,16 @@ def prop_test(
 
     if not (np.isscalar(conf_level) and 0 < conf_level < 1):
         raise ValueError("'conf.level' must be a single number between 0 and 1")  # R prop.test
-    data = _frame(data)
-    resp, expl = _resolve(formula, response, explanatory)
+    data, resp, expl = _prepare("prop_test", data, formula, response, explanatory)
+    if p is not None:
+        _check_number(p, "p")
+        if not 0 < p < 1:
+            hint = (
+                f"A percentage goes in as a proportion: p={p / 100:g}."
+                if looks_like_percent(p)
+                else "For example p=0.5."
+            )
+            raise ValueError(helpful_error(f"elements of 'p' must be in (0,1); got {p}.", hint))
     correct = False if z else (True if correct is None else correct)
     label, alt = _alternative(alternative)
     cols = [resp] if expl is None else [resp, expl]
@@ -223,8 +293,11 @@ def prop_test(
     for col, role in ((resp, "response"), (expl, "explanatory")):
         if col is not None and sub.schema[col].is_numeric():
             raise ValueError(
-                f"The {role} variable of `{col}` is not appropriate since the {role} "
-                "variable is expected to be categorical."
+                helpful_error(
+                    f"The {role} variable of `{col}` is not appropriate since the {role} "
+                    "variable is expected to be categorical.",
+                    f"`{col}` holds numbers: for a mean or a difference in means, use t_test().",
+                )
             )
     resp_levels = _levels(sub[resp])
     if len(resp_levels) < 2:
@@ -238,7 +311,13 @@ def prop_test(
     if success is None:
         success = resp_levels[0]
     elif success not in resp_levels:
-        raise ValueError(f"{success} is not a valid level of {resp}.")
+        raise ValueError(
+            helpful_error(
+                f"{success} is not a valid level of {resp}.",
+                f"The values of `{resp}` are {', '.join(repr(lv) for lv in resp_levels)}; "
+                "capital letters count.",
+            )
+        )
 
     if expl is not None and len(_levels(sub[expl])) >= 3:
         if order is not None:
@@ -348,15 +427,17 @@ def chisq_test(
     """
     from scipy import stats
 
-    data = _frame(data)
-    resp, expl = _resolve(formula, response, explanatory)
+    data, resp, expl = _prepare("chisq_test", data, formula, response, explanatory)
     cols = [resp] if expl is None else [resp, expl]
     sub = data.select(cols).drop_nulls()
     for col, role in ((resp, "response"), (expl, "explanatory")):
         if col is not None and sub.schema[col].is_numeric():
             raise ValueError(
-                f"The {role} variable of `{col}` is not appropriate since the {role} "
-                "variable is expected to be categorical."
+                helpful_error(
+                    f"The {role} variable of `{col}` is not appropriate since the {role} "
+                    "variable is expected to be categorical.",
+                    f"`{col}` holds numbers: for a mean or a difference in means, use t_test().",
+                )
             )
     if expl is None:
         if p is None:

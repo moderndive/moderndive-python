@@ -17,7 +17,7 @@ import warnings
 
 import polars as pl
 
-from .._messaging import helpful_error
+from .._messaging import check_columns, check_data_frame, helpful_error, inform
 
 # Qualitative palette (matches plotly's default) so plotnine/plotly look alike.
 _PALETTE = [
@@ -54,8 +54,37 @@ def _levels(df_column) -> list[str]:
     return sorted(df_column.cast(pl.String).unique().to_list())
 
 
-def _prepare(data, columns, categorical):
+def _prepare(data, columns, categorical, fn_name="this plot", numeric=()):
+    data = check_data_frame(data, fn_name)
     df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    for arg, col in zip(("response", "explanatory", "by"), columns, strict=False):
+        if not isinstance(col, str):
+            raise TypeError(
+                helpful_error(
+                    f"`{arg}` must be one column name as a string, not a {type(col).__name__}.",
+                    f'For example {fn_name}(df, response="score", explanatory="age"...).',
+                )
+            )
+    check_columns(df, columns)
+    text = [c for c in numeric if not df.schema[c].is_numeric()]
+    if text:
+        raise ValueError(
+            helpful_error(
+                f"{fn_name}() needs numbers in {', '.join(f'`{c}`' for c in text)}, which "
+                f"{'holds' if len(text) == 1 else 'hold'} text.",
+                "The response (and, for parallel slopes, the explanatory variable) must be numeric; "
+                "the grouping variable is the text one.",
+            )
+        )
+    if df.schema[categorical].is_numeric():
+        n_values = df[categorical].n_unique()
+        if n_values > 10:
+            inform(
+                f"`{categorical}` is numeric with {n_values} values, so {fn_name}() treats "
+                "each value as its own group.",
+                "Group by a categorical column instead, or for two numeric explanatory "
+                'variables use plot_3d_regression(df, "y ~ x1 + x2").',
+            )
     df = df.select(columns).drop_nulls()
     levels = _levels(df[categorical])
     pdf = df.to_pandas()
@@ -163,7 +192,9 @@ def gg_parallel_slopes(
     """
     response, explanatory, by = _r_names(response, y, explanatory, num_x, by, cat_x)
     engine = _resolve_engine(engine)
-    pdf, levels = _prepare(data, [response, explanatory, by], by)
+    pdf, levels = _prepare(
+        data, [response, explanatory, by], by, "gg_parallel_slopes", numeric=(response, explanatory)
+    )
     bands = _parallel_slopes_bands(pdf, response, explanatory, by, levels, level=level)
 
     if engine == "plotly":
@@ -248,7 +279,13 @@ def geom_parallel_slopes(
     """
     from plotnine import aes, geom_line, geom_ribbon
 
-    pdf, levels = _prepare(data, [response, explanatory, by], by)
+    pdf, levels = _prepare(
+        data,
+        [response, explanatory, by],
+        by,
+        "geom_parallel_slopes",
+        numeric=(response, explanatory),
+    )
     bands = _parallel_slopes_bands(
         pdf,
         response,
@@ -321,7 +358,9 @@ def gg_categorical_model(
     is solid and the others are dashed, which marks the baseline level.
     """
     engine = _resolve_engine(engine)
-    pdf, levels = _prepare(data, [response, explanatory], explanatory)
+    pdf, levels = _prepare(
+        data, [response, explanatory], explanatory, "gg_categorical_model", numeric=(response,)
+    )
     fit = _categorical_bands(pdf, response, explanatory, levels, level)
 
     if engine == "plotly":

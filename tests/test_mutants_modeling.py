@@ -224,7 +224,7 @@ def test_correlation_argument_errors_give_full_hints(cor_df):
             "  → For several predictors use a formula: 'y ~ x1 + x2'."
         )
     assert _message(md.get_correlation, cor_df, "y ~ w") == (
-        "Column(s) not found in the data: w.\n  → Available columns: y, x, z, g, h."
+        "Column(s) not found in the data: w.\n  → Columns of the data: y, x, z, g, h."
     )
     assert _message(md.get_correlation, cor_df, "y x") == (
         "formula must look like 'y ~ x' (or 'y ~ x1 + x2'), got 'y x'.\n"

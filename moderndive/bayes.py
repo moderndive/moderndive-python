@@ -25,6 +25,8 @@ import numpy as np
 import polars as pl
 from scipy import stats as _st
 
+from ._messaging import helpful_error
+
 __all__ = [
     "GridPosterior",
     "Posterior",
@@ -98,7 +100,15 @@ def beta_posterior(successes: float, failures: float, prior: tuple = (1, 1)) -> 
     flat prior on the share gives nearly the same answer, and gets closer as the
     grid gets finer.
     """
-    a0, b0 = (float(v) for v in prior)
+    try:
+        a0, b0 = (float(v) for v in prior)
+    except (TypeError, ValueError):
+        raise TypeError(
+            helpful_error(
+                f"`prior` must be two numbers (a, b) for a Beta(a, b) prior, not {prior!r}.",
+                "For example prior=(1, 1) (flat) or prior=(2, 8).",
+            )
+        ) from None
     if not (a0 > 0 and b0 > 0):
         raise ValueError("Both values of `prior` must be greater than 0.")
     if not (successes >= 0 and failures >= 0):

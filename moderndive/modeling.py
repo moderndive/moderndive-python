@@ -20,7 +20,15 @@ import re
 import numpy as np
 import polars as pl
 
-from ._messaging import helpful_error, inform
+from ._messaging import (
+    check_column_list,
+    check_columns,
+    check_data_frame,
+    closest_name,
+    helpful_error,
+    inform,
+    looks_like_percent,
+)
 
 __all__ = [
     "get_regression_table",
@@ -127,13 +135,11 @@ def _check_formula_call(fn_name: str, formula, data, family, quiet: bool) -> Non
     names = _formula_names(formula)
     missing = [n for n in names if n not in df.columns]
     if missing:
-        import difflib
-
         bullets = []
         for n in missing:
-            close = difflib.get_close_matches(n, df.columns, n=1, cutoff=0.6)
+            close = closest_name(n, df.columns)
             if close:
-                bullets.append(f"Did you mean `{close[0]}` for `{n}`?")
+                bullets.append(f"Did you mean `{close}` for `{n}`?")
         spaced = [c for c in df.columns if not c.isidentifier()]
         if spaced:
             bullets.append(
@@ -342,12 +348,39 @@ def glm(formula: str, data, family=None, quiet: bool = False, **kwargs):
 def _check_model(model) -> None:
     """Beginner-friendly guard: ``model`` must be a fitted statsmodels result."""
     if not (hasattr(model, "params") and hasattr(model, "model")):
+        if hasattr(model, "fit") and hasattr(model, "endog"):
+            hint = 'The model is set up but not fitted yet: add .fit(), as in md.ols("y ~ x", data=df).fit().'
+        else:
+            hint = 'Fit one first, e.g. smf.ols("y ~ x", data).fit() or smf.glm(...).fit().'
         raise TypeError(
+            helpful_error(f"Expected a fitted statsmodels model, got {type(model).__name__}.", hint)
+        )
+
+
+def _check_digits(digits) -> None:
+    if digits is None:
+        return
+    if isinstance(digits, bool) or not isinstance(digits, (int, np.integer)) or digits < 0:
+        raise ValueError(
             helpful_error(
-                f"Expected a fitted statsmodels model, got {type(model).__name__}.",
-                'Fit one first, e.g. smf.ols("y ~ x", data).fit() or smf.glm(...).fit().',
+                f"`digits` must be a whole number, 0 or more, not {digits!r}.",
+                "It is the number of decimal places to round to, for example digits=3.",
             )
         )
+
+
+def _check_level(value, name: str) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.number))
+        or not 0 < value < 1
+    ):
+        hint = (
+            f"A percentage goes in as a proportion: {name}={value / 100:g}."
+            if looks_like_percent(value)
+            else f"For example {name}=0.95."
+        )
+        raise ValueError(helpful_error(f"`{name}` must be between 0 and 1, not {value!r}.", hint))
 
 
 def _is_glm(model) -> bool:
@@ -732,6 +765,8 @@ def get_regression_table(
     ``default_categorical_levels=True`` to keep the raw statsmodels term names.
     """
     _check_model(model)
+    _check_digits(digits)
+    _check_level(conf_level, "conf_level")
     if _is_glm(model):
         conf = _profile_conf_int(model, conf_level)
     else:
@@ -785,6 +820,7 @@ def get_regression_points(
     first); without it, ``ID`` is ``1..n``.
     """
     _check_model(model)
+    _check_digits(digits)
     if newdata is not None:
         return _points_newdata(model, newdata, digits, ID)
 
@@ -831,6 +867,33 @@ def _id_values(model, ID: str):
     return np.asarray(frame[ID])
 
 
+def _is_numeric_pd(series) -> bool:
+    import pandas as pd
+
+    return bool(pd.api.types.is_numeric_dtype(series)) and not pd.api.types.is_bool_dtype(series)
+
+
+def _unseen_levels_message(model, nd, pvars, err) -> str:
+    """Explain a failed prediction: name each text value in ``newdata`` that the
+    model did not see when it was fit (the usual cause)."""
+    train = getattr(getattr(model.model, "data", None), "frame", None)
+    bullets = []
+    if train is not None:
+        for col in pvars:
+            if col in train.columns and col in nd.columns and not _is_numeric_pd(train[col]):
+                seen = set(train[col].dropna().unique())
+                new = sorted({str(v) for v in nd[col].dropna().unique()} - {str(v) for v in seen})
+                if new:
+                    shown = ", ".join(repr(v) for v in sorted(map(str, seen))[:10])
+                    bullets.append(
+                        f"`{col}` has {', '.join(repr(v) for v in new[:5])}, which the model did "
+                        f"not see when it was fit. Its values were {shown}; capital letters count."
+                    )
+    if not bullets:
+        bullets.append(f"statsmodels said: {str(err).splitlines()[0]}")
+    return helpful_error("The model could not predict for `newdata`.", *bullets)
+
+
 def _points_newdata(model, newdata, digits: int, ID: str | None) -> pl.DataFrame:
     """Apply ``model`` to ``newdata``: predictions (+ residual if outcome present)."""
     nd = _to_pandas(newdata)
@@ -844,7 +907,10 @@ def _points_newdata(model, newdata, digits: int, ID: str | None) -> pl.DataFrame
                 f"newdata has: {', '.join(map(str, nd.columns))}.",
             )
         )
-    fitted = np.asarray(model.predict(nd), dtype=float)
+    try:
+        fitted = np.asarray(model.predict(nd), dtype=float)
+    except Exception as err:
+        raise ValueError(_unseen_levels_message(model, nd, pvars, err)) from None
 
     out = {}
     if ID is not None:
@@ -918,6 +984,7 @@ def get_regression_summaries(model, digits: int = 3) -> pl.DataFrame:
     column except ``mse`` and ``rmse``.
     """
     _check_model(model)
+    _check_digits(digits)
     nobs = int(model.nobs)
 
     if _is_glm(model):
@@ -1009,9 +1076,14 @@ def tidy_summary(
     Missing values are dropped before the numeric summaries are computed
     (in R, pass ``na.rm = TRUE`` for that).
     """
+    data = check_data_frame(data, "tidy_summary")
     df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
     if df.height == 0:
         raise ValueError("The input `data` must have at least one row.")
+    columns = check_column_list(columns, "tidy_summary")
+    if columns is not None:
+        check_columns(df, columns)
+    _check_digits(digits)
     columns = columns or df.columns
 
     def _r(x: float) -> float:
@@ -1083,7 +1155,11 @@ def count_missing(data, columns: list[str] | None = None) -> pl.DataFrame:
     columns:
         Optional list of column names to check; defaults to every column.
     """
+    data = check_data_frame(data, "count_missing")
     df = data if isinstance(data, pl.DataFrame) else pl.from_pandas(data)
+    columns = check_column_list(columns, "count_missing")
+    if columns is not None:
+        check_columns(df, columns)
     columns = columns or df.columns
     return pl.DataFrame(
         {

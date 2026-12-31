@@ -176,7 +176,7 @@ def test_observe_passes_mu_p_and_sigma():
 
 
 def test_hypothesise_alias_passes_every_value():
-    spec = md.specify(TWO, response="y")
+    spec = md.specify(TWO, response="y", success=1.0)
     h = spec.hypothesise("point", mu=1.0, med=2.0, p=0.3, sigma=4.0)
     assert (h.null, h.mu, h.med, h.p, h.sigma) == ("point", 1.0, 2.0, 0.3, 4.0)
 
@@ -203,8 +203,13 @@ def test_generate_error_messages():
     spec = md.specify(TWO, response="y")
     with pytest.raises(ValueError, match="type must be 'bootstrap', 'permute', 'draw'"):
         spec.generate(2, type="bogus")
-    with pytest.raises(ValueError, match="type='permute' requires an explanatory variable"):
-        spec.hypothesize("independence").generate(2, type="permute")
+    with (
+        pytest.warns(UserWarning, match='You have given `type = "permute"`'),
+        pytest.raises(ValueError, match="type='permute' requires an explanatory variable"),
+    ):
+        spec.generate(2, type="permute")
+    with pytest.raises(ValueError, match="explanatory and a response variable"):
+        spec.hypothesize("independence")
     with pytest.raises(
         ValueError, match=re.escape("type='draw' requires hypothesize(null='point', p=...)")
     ):
@@ -328,7 +333,6 @@ def test_to_frame_of_a_multi_term_spec_has_only_the_response():
 def test_replicate_columns_are_int64():
     spec = md.specify(TWO, formula="y ~ g")
     assert spec.generate(2, seed=1).to_frame()["replicate"].dtype == pl.Int64
-    assert spec.generate(0, seed=1).to_frame()["replicate"].dtype == pl.Int64
     assert spec.generate(2, seed=1).fit().data["replicate"].dtype == pl.Int64
 
 

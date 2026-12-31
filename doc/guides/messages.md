@@ -65,6 +65,66 @@ except ValueError as e:
     print(e)
 ```
 
+### A missing step in the infer pipeline
+
+`get_confidence_interval()`, `get_p_value()`, and `visualize()` need the
+statistics from `calculate()`. Hand them the output of an earlier step and the
+error names the step that is missing:
+
+```{code-cell} python
+from moderndive import specify, get_confidence_interval
+
+evals = md.load_evals()
+boot = specify(evals, response="score").generate(reps=1000, seed=1)   # no calculate()
+try:
+    get_confidence_interval(boot)
+except TypeError as e:
+    print(e)
+```
+
+### Mistakes that used to give a wrong number
+
+A few mistakes used to run without a word and give a wrong answer. They now
+stop, as R `infer` does:
+
+```{code-cell} python
+try:
+    specify(evals, response="gender").calculate(stat="prop")   # no success=
+except ValueError as e:
+    print(e)
+```
+
+```{code-cell} python
+try:
+    get_regression_table(md.ols("score ~ age", data=evals).fit(), conf_level=95)
+except ValueError as e:
+    print(e)
+```
+
+The full list:
+
+| Mistake | Before | Now |
+| --- | --- | --- |
+| `stat="prop"` with no `success=`, or a `success` that is not a value | 0 | error naming the values |
+| `hypothesize(null="point")` with no `mu=`, `p=`, or `med=` | a plain bootstrap | error |
+| `prop_test(..., p=50)` | NaN | error: use `p=0.5` |
+| `get_regression_table(..., conf_level=95)` | NaN interval ends | error: use `0.95` |
+| `generate(reps=0)` | an empty result | error |
+| missing values in the response or explanatory variable | NaN, or a wrong denominator for `prop` | rows dropped with R's warning |
+
+### Typos get a "Did you mean"
+
+A misspelled column, statistic, interval type, direction, engine, or dataset
+gets the closest name back: a name that starts with what you typed (`bty` for
+`bty_avg`), or one spelled almost the same.
+
+```{code-cell} python
+try:
+    specify(evals, response="score").calculate(stat="maen")
+except ValueError as e:
+    print(e)
+```
+
 ## Informational notes (and how to silence them)
 
 Some functions point out something useful without stopping. For example, asking
@@ -107,7 +167,7 @@ warnings.filterwarnings("ignore", category=ModernDiveMessage)
 ## Why this matters
 
 For a newcomer, the difference between `KeyError: 'livng_area'` and "*Column(s)
-not found in the data: livng_area. → Available columns: …*" is the difference
+not found in the data: livng_area. → Did you mean `living_area`?…*" is the difference
 between getting stuck and fixing it in seconds. Because the informational notes
 are their own warning category, they're equally easy to **see** while learning and
 to **mute** once you're comfortable.

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import polars as pl
 
+from .._messaging import check_column_list, check_columns, check_data_frame
 from .models import (
     geom_categorical_model,
     geom_parallel_slopes,
@@ -47,6 +48,11 @@ def pairplot(
     """
     if engine not in ("plotly", "plotnine", "seaborn"):
         raise ValueError("engine must be 'plotly', 'plotnine', or 'seaborn'")
+    data = check_data_frame(data, "pairplot")
+    if not isinstance(data, pl.DataFrame):
+        data = pl.from_pandas(data)
+    columns = check_column_list(columns, "pairplot")
+    check_columns(data, (columns or []) + ([hue] if hue is not None else []))
     cols = columns or [
         c for c, dt in zip(data.columns, data.dtypes, strict=False) if dt.is_numeric()
     ]

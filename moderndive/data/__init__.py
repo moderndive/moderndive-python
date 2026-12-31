@@ -16,6 +16,8 @@ from importlib.resources import files
 
 import polars as pl
 
+from .._messaging import did_you_mean, helpful_error
+
 # name -> one-line description (used in the generated loader's docstring).
 _REGISTRY: dict[str, str] = {
     # Getting started / visualization / wrangling / tidy
@@ -126,7 +128,12 @@ def load_dataset(name: str) -> pl.DataFrame:
     if name == "spotify_metal_deephouse":
         return load_spotify_metal_deephouse()
     if name not in _REGISTRY:
-        raise ValueError(f"Unknown dataset {name!r}. Available: {', '.join(available_datasets())}")
+        raise ValueError(
+            helpful_error(
+                f"Unknown dataset {name!r}. Available: {', '.join(available_datasets())}",
+                *did_you_mean(name, available_datasets()),
+            )
+        )
     path = files("moderndive.data").joinpath(f"{name}.parquet")
     with path.open("rb") as handle:
         return pl.read_parquet(handle)

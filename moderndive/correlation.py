@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from ._messaging import helpful_error, inform
+from ._messaging import check_columns, helpful_error, inform
 
 __all__ = ["get_correlation", "pop_sd"]
 
@@ -145,11 +145,19 @@ def get_correlation(
         outcome, predictors = y, [x]
 
     missing = [c for c in [outcome, *predictors, *groups] if c not in df.columns]
-    if missing:
+    check_columns(df, missing, summary=f"Column(s) not found in the data: {', '.join(missing)}.")
+    text = [
+        c
+        for c in [outcome, *predictors]
+        if not (df.schema[c].is_numeric() or df.schema[c] == pl.Boolean)
+    ]
+    if text:
         raise ValueError(
             helpful_error(
-                f"Column(s) not found in the data: {', '.join(missing)}.",
-                f"Available columns: {', '.join(df.columns)}.",
+                f"A correlation needs two numeric variables, and {', '.join(f'`{c}`' for c in text)} "
+                f"{'holds' if len(text) == 1 else 'hold'} text.",
+                "Name numeric columns, or compare groups with get_regression_table() "
+                'of md.ols("y ~ group", data=df).fit().',
             )
         )
 
@@ -205,9 +213,40 @@ def pop_sd(x) -> float:
     Mirrors ``moderndive::pop_sd``. Accepts a polars Series, list, numpy array,
     or any sequence; nulls/NaNs are dropped before computing.
     """
+    if isinstance(x, (pl.DataFrame, pl.LazyFrame)) or type(x).__name__ == "DataFrame":
+        raise TypeError(
+            helpful_error(
+                "pop_sd() takes one column, not a whole data frame.",
+                'Pass the column: pop_sd(df["score"]), or inside polars, '
+                'df.select(pl.col("score").std(ddof=0)).',
+            )
+        )
     if isinstance(x, pl.Series):
-        values = x.drop_nulls().to_numpy()
+        if not x.dtype.is_numeric():
+            raise TypeError(
+                helpful_error(
+                    f"pop_sd() needs numbers, and `{x.name}` holds "
+                    f"{'text' if x.dtype in (pl.String, pl.Categorical) or isinstance(x.dtype, pl.Enum) else x.dtype}.",
+                    'Pass a numeric column, for example pop_sd(df["score"]).',
+                )
+            )
+        values = x.drop_nulls().to_numpy().astype(float)
     else:
-        values = np.asarray(list(x), dtype=float)
-        values = values[~np.isnan(values)]
+        try:
+            values = np.asarray(list(x), dtype=float)
+        except (TypeError, ValueError):
+            raise TypeError(
+                helpful_error(
+                    "pop_sd() needs numbers, and some values are not numbers.",
+                    "Pass a numeric column or a list of numbers, for example pop_sd([2, 4, 6]).",
+                )
+            ) from None
+    values = values[~np.isnan(values)]
+    if values.size == 0:
+        # R's pop_sd() gives NaN here too; say why instead of numpy's warning.
+        inform(
+            "pop_sd() got no values (or only missing ones), so the result is NaN.",
+            "Check the step that made the column, for example a filter that kept no rows.",
+        )
+        return float("nan")
     return float(np.std(values, ddof=0))

@@ -32,6 +32,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import polars as pl
 
+from .._messaging import (
+    check_columns,
+    check_data_frame,
+    did_you_mean,
+    helpful_error,
+    looks_like_percent,
+)
 from . import resample as _resample
 from . import statistics as _stats
 
@@ -105,10 +112,21 @@ def _check_order(spec: Specification, stat, order):
         return (levels[0], levels[1])
     order = tuple(order)
     if len(order) != 2:
-        raise ValueError("`order` is expecting only two entries.")
+        raise ValueError(
+            helpful_error(
+                "`order` is expecting only two entries.",
+                f'Name both groups, first minus second: order=("{levels[0]}", "{levels[-1]}").',
+            )
+        )
     for level in order:
         if level not in levels:
-            raise ValueError(f"{level} is not a level of the explanatory variable.")
+            shown = ", ".join(repr(lv) for lv in levels[:10])
+            raise ValueError(
+                helpful_error(
+                    f"{level} is not a level of the explanatory variable.",
+                    f"The levels of `{spec.explanatory}` are {shown}; capital letters count.",
+                )
+            )
     return order
 
 
@@ -155,7 +173,12 @@ def _parse_formula(formula: str) -> tuple[str, str | None]:
     :meth:`GeneratedReplicates.fit` uses the full formula instead.
     """
     if "~" not in formula:
-        raise ValueError(f"formula {formula!r} must contain '~' (e.g. 'y ~ x')")
+        bullets = ["Put the response on the left of ~ and the explanatory variable on the right."]
+        if "=" in formula:
+            bullets.insert(0, "Use `~` (tilde), not `=`.")
+        raise ValueError(
+            helpful_error(f"formula {formula!r} must contain '~' (e.g. 'y ~ x')", *bullets)
+        )
     lhs, rhs = (side.strip() for side in formula.split("~", 1))
     explanatory = None if rhs in ("", "NULL", "None", "1", ".") else rhs
     return lhs, explanatory
@@ -199,7 +222,14 @@ class Specification:
         sigma: float | None = None,
     ) -> Hypothesis:
         if null not in ("point", "independence", "paired independence"):
-            raise ValueError("null must be 'point', 'independence', or 'paired independence'")
+            raise ValueError(
+                helpful_error(
+                    "null must be 'point', 'independence', or 'paired independence'",
+                    'Use null="point" with mu=, p=, or med= for one variable, '
+                    'and null="independence" for two.',
+                )
+            )
+        _check_hypothesis(self, null, mu=mu, med=med, p=p, sigma=sigma)
         return Hypothesis(spec=self, null=null, mu=mu, med=med, p=p, sigma=sigma)
 
     def generate(
@@ -224,6 +254,7 @@ class Specification:
         sigma: float | None = None,
     ) -> ObservedStatistic:
         """Compute the observed statistic (no resampling)."""
+        _check_stat(self, stat, sigma)
         order = _check_order(self, stat, order)
         value = _stats.compute_statistic(
             self._response_values,
@@ -410,6 +441,61 @@ def _fit_model(
     return pl.DataFrame({"term": terms, "estimate": estimates})
 
 
+def _check_hypothesis(spec: Specification, null, *, mu, med, p, sigma) -> None:
+    """R infer's checks on hypothesize(), plus checks that the values are numbers."""
+    for arg, value in (("mu", mu), ("med", med), ("sigma", sigma)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float, np.number))
+        ):
+            raise TypeError(
+                helpful_error(
+                    f"`{arg}` must be a number, not a {type(value).__name__} ({value!r}).",
+                    f'Leave out the quotes: {arg}=4, not {arg}="4".',
+                )
+            )
+    if p is not None and not isinstance(p, dict):
+        if isinstance(p, bool) or not isinstance(p, (int, float, np.number)):
+            raise TypeError(
+                helpful_error(
+                    f"`p` must be a number between 0 and 1, not a {type(p).__name__} ({p!r}).",
+                    'For example p=0.5. For several levels, give a dict: p={"a": 0.5, "b": 0.5}.',
+                )
+            )
+        if not 0 < p < 1:
+            hint = (
+                f"A percentage goes in as a proportion: p={p / 100:g}."
+                if looks_like_percent(p)
+                else "For example p=0.5."
+            )
+            raise ValueError(helpful_error(f"`p` must be between 0 and 1, not {p}.", hint))
+    if null == "point":
+        if mu is None and med is None and p is None and sigma is None:
+            raise ValueError(
+                helpful_error(
+                    "You must specify exactly one of `p`, `mu`, `med`, or `sigma`.",
+                    'Give the value under the null, for example hypothesize(null="point", mu=4) '
+                    "for a mean, or p=0.5 for a proportion.",
+                )
+            )
+        if p is not None and not isinstance(p, dict) and spec.success is None:
+            raise ValueError(
+                helpful_error(
+                    "A point null regarding a proportion requires that `success` be indicated "
+                    "in `specify()`.",
+                    'For example specify(df, response="gender", success="female").',
+                )
+            )
+    elif null == "independence" and spec.explanatory is None:
+        raise ValueError(
+            helpful_error(
+                "Please `specify()` an explanatory and a response variable when testing a null "
+                'hypothesis of `"independence"`.',
+                'For example specify(df, formula="score ~ gender").',
+                'For one variable, use null="point" with mu=, p=, or med=.',
+            )
+        )
+
+
 @dataclass(frozen=True)
 class Hypothesis:
     spec: Specification
@@ -519,8 +605,6 @@ class GeneratedReplicates:
                     "replicate", *block.columns
                 )
             )
-        if not blocks:
-            return base.clear().with_columns(pl.lit(0, dtype=pl.Int64).alias("replicate"))
         return pl.concat(blocks, how="vertical_relaxed")
 
     def head(self, n: int = 5) -> pl.DataFrame:
@@ -534,6 +618,7 @@ class GeneratedReplicates:
 
     def calculate(self, stat, *, order: tuple[object, object] | None = None) -> Distribution:
         spec = self.spec
+        _check_stat(spec, stat, self.hyp_sigma)
         order = _check_order(spec, stat, order)
         resp_full = self.shifted_response
         if resp_full is None:
@@ -757,12 +842,32 @@ def _generate(
         type = "bayesian bootstrap"
     if type not in ("bootstrap", "permute", "draw", "bayesian bootstrap"):
         raise ValueError(
-            "type must be 'bootstrap', 'permute', 'draw', 'simulate', or 'bayesian bootstrap'"
+            helpful_error(
+                "type must be 'bootstrap', 'permute', 'draw', 'simulate', or 'bayesian bootstrap'",
+                *did_you_mean(
+                    type, ["bootstrap", "permute", "draw", "simulate", "bayesian bootstrap"]
+                ),
+            )
         )
     if type == "bayesian bootstrap" and hypothesis is not None:
         raise ValueError(
             "type='bayesian bootstrap' gives a posterior, not a null distribution: "
             "use it without hypothesize()"
+        )
+    if isinstance(reps, bool) or not isinstance(reps, (int, np.integer)) or reps < 1:
+        raise ValueError(
+            helpful_error(
+                f"`reps` must be a whole number, 1 or more, not {reps!r}.",
+                "For example generate(reps=1000).",
+            )
+        )
+    if type == "permute" and hypothesis is None:
+        warnings.warn(
+            'You have given `type = "permute"`, but `type` is expected to be `"bootstrap"`. '
+            "This workflow is untested and the results may not mean what you think they mean.\n"
+            '  → To test independence, add .hypothesize(null="independence") before .generate().',
+            UserWarning,
+            stacklevel=3,
         )
     if variables is not None and variables not in (spec.response, spec.explanatory):
         raise ValueError(f"variables={variables!r} must be the response or explanatory variable.")
@@ -893,7 +998,7 @@ class Distribution:
 
         return get_confidence_interval(self, level=level, type=type, point_estimate=point_estimate)
 
-    def get_p_value(self, obs_stat, direction: str) -> pl.DataFrame:
+    def get_p_value(self, obs_stat, direction: str | None = None) -> pl.DataFrame:
         from .pvalue import get_p_value
 
         return get_p_value(self, obs_stat=obs_stat, direction=direction)
@@ -921,7 +1026,7 @@ class Distribution:
         return float(np.mean(self._posterior_stats() < value))
 
     # infer-parity aliases.
-    def get_pvalue(self, obs_stat, direction: str) -> pl.DataFrame:
+    def get_pvalue(self, obs_stat, direction: str | None = None) -> pl.DataFrame:
         return self.get_p_value(obs_stat, direction)
 
     def get_ci(self, level: float = 0.95, type: str = "percentile", **kw) -> pl.DataFrame:
@@ -982,6 +1087,115 @@ class FitResult:
         )
 
 
+def _drop_missing(data: pl.DataFrame, columns: list[str]) -> pl.DataFrame:
+    """Drop rows with a missing value (null or NaN) in ``columns``, with R
+    infer's warning. Stops when no rows are left."""
+    mask = pl.lit(False)
+    for c in columns:
+        miss = pl.col(c).is_null()
+        if data.schema[c].is_float():
+            miss = miss | pl.col(c).is_nan()
+        mask = mask | miss
+    kept = data.filter(~mask)
+    dropped = data.height - kept.height
+    if dropped == 0:
+        return data
+    if kept.height == 0:
+        raise ValueError(
+            helpful_error(
+                f"Every row has a missing value in {', '.join(f'`{c}`' for c in columns)}, "
+                "so there is nothing to study.",
+                "Check that you named the right column(s); count_missing(df) shows the gaps.",
+            )
+        )
+    warnings.warn(f"Removed {dropped} rows containing missing values.", UserWarning, stacklevel=3)
+    return kept
+
+
+def _is_numeric(values: np.ndarray) -> bool:
+    return np.issubdtype(values.dtype, np.number)
+
+
+def _check_success(series: pl.Series, name: str, success) -> None:
+    """``success`` must be a value of a categorical response (R infer's check)."""
+    if series.dtype.is_numeric():
+        return  # 0/1 columns with success=1 keep working
+    levels = _levels(series)
+    if success in levels:
+        return
+    shown = ", ".join(repr(lv) for lv in levels[:10]) + (", ..." if len(levels) > 10 else "")
+    bullets = [f"The values of `{name}` are {shown}."]
+    match = [lv for lv in levels if str(lv).lower() == str(success).lower()]
+    if match:
+        bullets.insert(0, f"Did you mean success={match[0]!r}? Capital letters count.")
+    raise ValueError(helpful_error(f"{success} is not a valid level of {name}.", *bullets))
+
+
+_NUMERIC_STATS = frozenset(
+    {"mean", "median", "sum", "sd", "diff in means", "diff in medians", "ratio of means"}
+)
+
+
+def _check_stat(spec: Specification, stat, sigma=None) -> None:
+    """Stop, with R infer's message and a hint, when ``stat`` does not fit the
+    response: a statistic of numbers on text, or a proportion with no
+    ``success`` (which would otherwise come out as 0)."""
+    if not isinstance(stat, str):
+        return
+    if stat not in _stats.SUPPORTED_STATS:
+        import difflib
+
+        names = sorted(_stats.SUPPORTED_STATS)
+        close = difflib.get_close_matches(stat, names, n=1, cutoff=0.6)
+        bullets = [f'Did you mean stat="{close[0]}"?'] if close else []
+        raise ValueError(
+            helpful_error(f"Unknown stat {stat!r}. Supported: {', '.join(names)}", *bullets)
+        )
+    if (
+        _stats.needs_explanatory(stat)
+        and spec.explanatory is None
+        and stat not in ("t", "z", "Chisq")
+    ):
+        raise ValueError(
+            helpful_error(
+                f"stat {stat!r} requires an explanatory variable",
+                f'Name two variables: specify(df, formula="{spec.response} ~ group"). '
+                'For one variable, use stat="mean" or stat="prop".',
+            )
+        )
+    values = spec._response_values
+    numeric = _is_numeric(values)
+    name = spec.response
+    if stat in _NUMERIC_STATS and not numeric and values.dtype != bool:
+        raise ValueError(
+            helpful_error(
+                f"stat={stat!r} needs a numeric response, and `{name}` holds text.",
+                'For a share of one value, use stat="prop" and specify(..., success=...).',
+                "Or name a numeric column as the response.",
+            )
+        )
+    if stat == "z" and sigma is not None:
+        return
+    if _stats.needs_success(stat) and spec.success is None:
+        if numeric:
+            raise ValueError(
+                helpful_error(
+                    f"A proportion is not well-defined for a numeric response variable ({name}) "
+                    "and no `success` value.",
+                    'For a proportion, use a categorical response and success=..., or stat="mean" for numbers.',
+                )
+            )
+        levels = _levels(spec.data[name])
+        shown = ", ".join(repr(lv) for lv in levels[:10])
+        raise ValueError(
+            helpful_error(
+                f"A level of the response variable `{name}` needs to be specified for the "
+                "`success` argument in `specify()`.",
+                f"Its values are {shown}: for example specify(..., success={levels[0]!r}).",
+            )
+        )
+
+
 def specify(
     data: pl.DataFrame,
     *,
@@ -999,23 +1213,52 @@ def specify(
 
     Multi-term formulas (``"y ~ a + b"``) are supported for :meth:`fit`.
     """
+    data = check_data_frame(data, "specify")
+    if not isinstance(data, pl.DataFrame):
+        data = pl.from_pandas(data)
     full_formula = formula
     if formula is not None:
+        if not isinstance(formula, str):
+            raise TypeError(
+                helpful_error(
+                    f"`formula` must be a string, not a {type(formula).__name__}.",
+                    'Put quotes around it: formula="score ~ gender".',
+                )
+            )
         if response is not None or explanatory is not None:
             raise ValueError("pass either `formula` or `response`/`explanatory`, not both")
         response, explanatory = _parse_formula(formula)
     if response is None:
-        raise ValueError("specify() needs a `response` or a `formula`")
-    if response not in data.columns:
-        raise ValueError(f"column {response!r} not found in data")
+        raise ValueError(
+            helpful_error(
+                "specify() needs a `response` or a `formula`",
+                'Name the variable to study: specify(df, response="score"),',
+                'or a response and an explanatory variable: specify(df, formula="score ~ gender").',
+            )
+        )
+    for arg, value in (("response", response), ("explanatory", explanatory)):
+        if value is not None and not isinstance(value, str):
+            raise TypeError(
+                helpful_error(
+                    f"`{arg}` must be one column name as a string, not a {type(value).__name__}.",
+                    f'For example {arg}="score". For two variables, use formula="score ~ gender".',
+                )
+            )
+    check_columns(data, response, summary=f"column {response!r} not found in data")
     # Validate single-column explanatory only (multi-term handled by fit()).
-    if (
-        explanatory is not None
-        and "+" not in explanatory
-        and "*" not in explanatory
-        and explanatory not in data.columns
-    ):
-        raise ValueError(f"column {explanatory!r} not found in data")
+    single = explanatory is not None and "+" not in explanatory and "*" not in explanatory
+    if single:
+        check_columns(data, explanatory, summary=f"column {explanatory!r} not found in data")
+    if data.height == 0:
+        raise ValueError(
+            helpful_error(
+                "specify() got a data frame with no rows, so there is nothing to study.",
+                "Check the step that made it, for example a filter that kept no rows.",
+            )
+        )
+    data = _drop_missing(data, [response] + ([explanatory] if single else []))
+    if success is not None:
+        _check_success(data[response], response, success)
     return Specification(
         data=data,
         response=response,

@@ -30,6 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
+from ..._messaging import check_distribution, helpful_error
 from . import _common as C
 
 __all__ = [
@@ -306,6 +307,16 @@ def _finish(plot: InferPlot, shade_pvalue, shade_ci) -> InferPlot:
     return plot
 
 
+def _check_bins(bins) -> None:
+    if isinstance(bins, bool) or not isinstance(bins, (int, np.integer)) or bins < 1:
+        raise ValueError(
+            helpful_error(
+                f"`bins` must be a whole number, 1 or more, not {bins!r}.",
+                "It is the number of bars in the histogram, for example bins=20.",
+            )
+        )
+
+
 def visualize(
     distribution,
     bins: int = 20,
@@ -331,6 +342,8 @@ def visualize(
     :func:`visualize_fit`. Pass ``shade_pvalue=``/``shade_ci=`` to shade in one
     call, or compose with ``+``.
     """
+    check_distribution(distribution, "visualize")
+    _check_bins(bins)
     engine = C.resolve_engine(engine)
     method = C.resolve_method(method)
     if "term" in distribution.data.columns:

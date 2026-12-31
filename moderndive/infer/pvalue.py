@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
+from .._messaging import check_distribution, did_you_mean, helpful_error
+
 if TYPE_CHECKING:
     from .core import Distribution
 
@@ -33,13 +35,26 @@ def normalize_direction(direction: str) -> str:
     if d in _BOTH:
         return "both"
     raise ValueError(
-        "The provided value for `direction` is not appropriate. Possible values are "
-        '"less", "greater", "two-sided", "left", "right", "both", "two_sided", '
-        '"two sided", or "two.sided".'
+        helpful_error(
+            "The provided value for `direction` is not appropriate. Possible values are "
+            '"less", "greater", "two-sided", "left", "right", "both", "two_sided", '
+            '"two sided", or "two.sided".',
+            *did_you_mean(direction, ["less", "greater", "two-sided", "left", "right", "both"]),
+        )
     )
 
 
 def _as_float(obs_stat) -> float:
+    if isinstance(obs_stat, str) or not (
+        isinstance(obs_stat, (int, float, np.number)) or hasattr(obs_stat, "__float__")
+    ):
+        raise TypeError(
+            helpful_error(
+                f"`obs_stat` must be a number or the result of calculate(), "
+                f"not a {type(obs_stat).__name__} ({obs_stat!r}).",
+                'Pass the observed statistic itself: obs_stat=obs, where obs = specify(...).calculate(stat="mean").',
+            )
+        )
     return float(obs_stat)
 
 
@@ -75,7 +90,7 @@ def _simulation_p_value(stats: np.ndarray, obs: float, direction: str) -> float:
 def get_p_value(
     distribution: Distribution,
     obs_stat,
-    direction: str,
+    direction: str | None = None,
 ) -> pl.DataFrame:
     """Return a one-row frame with the simulation-based ``p_value``.
 
@@ -85,6 +100,16 @@ def get_p_value(
     tail proportion, capped at 1. As in R, a p-value of 0 gives a warning, and a
     null distribution with ``NaN`` statistics is an error.
     """
+    check_distribution(distribution, "get_p_value")
+    if direction is None:
+        raise TypeError(
+            helpful_error(
+                "get_p_value() needs a `direction`: the side of the null distribution "
+                "that counts as evidence.",
+                'Use direction="right" (greater), "left" (less), or "two-sided", '
+                "to match the alternative hypothesis.",
+            )
+        )
     if hasattr(distribution, "get_confidence_interval") and hasattr(distribution, "theory_tuple"):
         return distribution.get_p_value(obs_stat, direction)
     if getattr(distribution, "type", None) == "bayesian bootstrap":

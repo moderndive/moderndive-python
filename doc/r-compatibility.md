@@ -143,6 +143,24 @@ and discoverable.
   out, as R does.
 - Missing values are dropped before the numeric summaries (R's `na.rm = TRUE`).
 
+## Novice checks beyond R
+
+R `infer` stops on most of the mistakes that the Python checks catch, and the
+Python messages keep R's first line where R has one. These differ from R:
+
+- `hypothesize(mu="4")`, `t_test(mu="4")`, and `prop_test(p="0.5")` stop with
+  "must be a number"; R takes `mu = "4"` in `hypothesize()` without a word.
+- `prop_test(p=50)` stops before the test, with a hint to write `p=0.5`; R's
+  `prop.test()` stops with "elements of 'p' must be in (0,1)".
+- `get_regression_table(conf_level=95)` stops; R's `get_regression_table()`
+  gives `NaN` interval ends with a warning.
+- `pop_sd()` of no values gives `NaN`, as in R, with a note that says why.
+- `gg_parallel_slopes(by=...)` with a numeric `by` of more than 10 values draws
+  one line per value, with a note; R's `geom_parallel_slopes()` warns that it
+  got no grouping variable and fits one line.
+- `get_p_value()` without `direction` stops with a hint; in R the argument is
+  required too, and the error is R's own "argument is missing".
+
 ## Datasets
 
 - **Datetime columns are stored in UTC.** R's nycflights `time_hour` is stored in

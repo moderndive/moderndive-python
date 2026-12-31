@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 
+from .._messaging import check_distribution, did_you_mean, helpful_error, looks_like_percent
+
 if TYPE_CHECKING:
     from .core import Distribution
 
@@ -100,14 +102,25 @@ def _interval(stats: np.ndarray, level: float, type: str, point_estimate) -> tup
         raise ValueError("The value of `level` must be between 0 and 1, non-inclusive.")
     kind = _TYPES.get(type)
     if kind is None:
-        raise ValueError(_TYPE_ERROR)
+        raise ValueError(
+            helpful_error(
+                _TYPE_ERROR,
+                *did_you_mean(type, ["percentile", "se", "bias-corrected", "bootstrap-t"]),
+            )
+        )
     if kind == "bootstrap-t":
         raise ValueError(
             "type='bootstrap-t' needs a bootstrap distribution from calculate() "
             "(not fit() or assume())"
         )
     if kind != "percentile" and point_estimate is None:
-        raise ValueError(f"type={type!r} requires `point_estimate`")
+        raise ValueError(
+            helpful_error(
+                f"type={type!r} requires `point_estimate`",
+                'Pass the observed statistic: obs = specify(...).calculate(stat="mean"), then '
+                f'get_confidence_interval(boot, type="{type}", point_estimate=obs).',
+            )
+        )
     stats = _remove_missing(np.asarray(stats, dtype=float))
     if stats.size == 0:
         # R's quantile() of no estimates gives NA for both ends.
@@ -156,6 +169,14 @@ def get_confidence_interval(
     For an ``assume()`` distribution the interval is theory-based (``type="se"``)
     and ``point_estimate`` must be the observed statistic from ``calculate()``.
     """
+    check_distribution(distribution, "get_confidence_interval")
+    if looks_like_percent(level):
+        raise ValueError(
+            helpful_error(
+                "The value of `level` must be between 0 and 1, non-inclusive.",
+                f"A percentage goes in as a proportion: level={level / 100:g}.",
+            )
+        )
     if hasattr(distribution, "theory_tuple"):  # an assume() distribution
         return distribution.get_confidence_interval(
             level, "se" if type is None else type, point_estimate=point_estimate

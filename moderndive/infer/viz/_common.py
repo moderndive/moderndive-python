@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import polars as pl
 
-from ..._messaging import inform
+from ..._messaging import did_you_mean, helpful_error, inform
 
 # --- R infer / ggplot2 defaults -------------------------------------------------
 PVAL_COLOR = "#EE0000"  # "red2", the shade_p_value() line
@@ -58,7 +58,12 @@ _SHORT_NAMES = {"t": "t", "z": "z", "F": "F", "Chisq": "Chi-Square"}
 def resolve_engine(engine: str) -> str:
     """Validate the plotting engine, returning it unchanged."""
     if engine not in _ENGINES:
-        raise ValueError(f"engine must be one of {_ENGINES}, got {engine!r}")
+        raise ValueError(
+            helpful_error(
+                f"engine must be one of {_ENGINES}, got {engine!r}",
+                *did_you_mean(engine, _ENGINES),
+            )
+        )
     return engine
 
 

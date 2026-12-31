@@ -208,10 +208,11 @@ def test_to_frame_mean_shift_and_multinomial_draw(gss):
     assert set(draw["partyid"].to_list()) <= set(p)
 
 
-def test_to_frame_with_no_replicates(gss):
-    gen = specify(gss, response="hours").generate(reps=0, type="bootstrap", seed=1)
-    frame = gen.to_frame()
-    assert frame.height == 0 and "replicate" in frame.columns
+def test_zero_replicates_is_an_error(gss):
+    # R infer: `reps` must be 'single number not less than 1'.
+    for reps in (0, -5, 10.5, True):
+        with pytest.raises(ValueError, match="`reps` must be a whole number, 1 or more"):
+            specify(gss, response="hours").generate(reps=reps, type="bootstrap", seed=1)
 
 
 def test_hypothesis_assume_and_fit(gss):

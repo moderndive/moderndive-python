@@ -79,8 +79,15 @@ def test_visualize_with_nothing_to_draw_is_a_clear_error():
 
 
 def test_visualize_draws_with_nan_statistics_in_the_data():
-    data = pl.DataFrame({"y": [1.0, float("nan"), 3.0, 4.0]})
-    boot = md.specify(data, response="y").generate(reps=30, type="bootstrap").calculate(stat="mean")
+    # specify() drops a NaN in the data (as R does), so a custom statistic makes
+    # some replicates NaN.
+    data = pl.DataFrame({"y": [1.0, 2.0, 3.0, 4.0]})
+    boot = (
+        md.specify(data, response="y")
+        .generate(reps=30, type="bootstrap", seed=3)
+        .calculate(lambda y, x: float("nan") if y[0] == 1.0 else float(np.mean(y)))
+    )
+    assert np.isnan(boot.stats).any()
     with pytest.warns(UserWarning, match="`NaN`s have been omitted"):
         boot.visualize()
 

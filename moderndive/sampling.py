@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-from ._messaging import helpful_error
+from ._messaging import check_columns, check_data_frame, helpful_error, looks_like_percent
 
 __all__ = ["rep_slice_sample", "rep_sample_n"]
 
@@ -53,11 +53,44 @@ def rep_slice_sample(
                 "e.g. rep_slice_sample(df, n=50) or rep_slice_sample(df, prop=0.5).",
             )
         )
-    n_rows = data.height
-    size = n if n is not None else int(round(prop * n_rows))
-    if not replace and size > n_rows:
+    data = check_data_frame(data, "rep_slice_sample")
+    if not isinstance(data, pl.DataFrame):
+        data = pl.from_pandas(data)
+    for arg, value in (("n", n), ("prop", prop)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float, np.number)) or value < 0
+        ):
+            raise ValueError(
+                helpful_error(
+                    f"`{arg}` must be a number, 0 or more, not {value!r}.",
+                    "e.g. rep_slice_sample(df, n=50) or rep_slice_sample(df, prop=0.5).",
+                )
+            )
+    if n is not None and int(n) != n:
         raise ValueError(
-            f"cannot take a sample of size {size} without replacement from {n_rows} rows"
+            helpful_error(f"`n` must be a whole number of rows, not {n}.", "e.g. n=50.")
+        )
+    if isinstance(reps, bool) or not isinstance(reps, (int, np.integer)) or reps < 1:
+        raise ValueError(
+            helpful_error(
+                f"`reps` must be a whole number, 1 or more, not {reps!r}.", "e.g. reps=1000."
+            )
+        )
+    if isinstance(weight_by, str):
+        check_columns(data, weight_by)
+    n_rows = data.height
+    size = int(n) if n is not None else int(round(prop * n_rows))
+    if not replace and size > n_rows:
+        bullets = ["Take fewer rows, or pass replace=True to sample with replacement."]
+        if looks_like_percent(prop):
+            bullets.insert(
+                0, f"`prop` is a fraction of the rows: prop={prop / 100:g} for {prop:g}%."
+            )
+        raise ValueError(
+            helpful_error(
+                f"cannot take a sample of size {size} without replacement from {n_rows} rows",
+                *bullets,
+            )
         )
     probs = _weights(data, weight_by)
     rng = np.random.default_rng(seed)

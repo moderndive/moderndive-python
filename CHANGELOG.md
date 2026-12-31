@@ -3,12 +3,48 @@
 <!--
 Conventions: group entries under ### Added / ### Changed / ### Fixed.
 ANY behavior change that could alter existing users' results is a BREAKING change
-and MUST go in a dedicated, top-of-version "### ⚠️ Breaking changes" section that
-states (a) exactly what changed, (b) how to restore the previous behavior, and
-(c) why. Breaking changes require a minor/major version bump, never a patch.
--->
+and MUST go in a dedicated, top-of-version "### ⚠️ Breaking changes
 
-## Unreleased
+Calls that gave a right answer and now stop or change type:
+
+- **`t_test(mu="4")`, `hypothesize(mu="4")`, and other numbers given as
+  text now stop** with "must be a number" (`t_test()` converted the text and
+  gave the right answer). *To restore:* leave out the quotes, `mu=4`. *Why:*
+  R `infer` stops on text in `t_test()`, and a number in quotes is a mistake
+  worth naming early.
+- **`specify()` turns a pandas data frame into a polars one**, so
+  `spec.data` is polars. Statistics are unchanged. *To restore:* call
+  `spec.data.to_pandas()`. *Why:* the missing-value and `success` checks
+  below run on one kind of frame.
+
+### Fixed
+
+Mistakes that ran without a word and gave a wrong or empty answer now stop
+with a message that says how to fix the call, as R `infer` does (or give the
+right answer with R's warning):
+
+- **Missing values:** `specify()` drops rows with a missing value (null or
+  `NaN`) in the response or the explanatory variable, with R's warning
+  "Removed N rows containing missing values." Before, a mean was `NaN` and
+  `stat="prop"` counted a missing value as "not a success".
+- **`stat="prop"` (and `"count"`, `"diff in props"`, `"ratio of props"`,
+  `"odds ratio"`, one-proportion `"z"`) returned 0** with no `success=`, or
+  with a `success=` that is not a value (`"Male"` for `"male"`). Both stop and
+  list the values. A numeric 0/1 response with `success=1` still works.
+- **`hypothesize(null="point")` with no `mu=`, `p=`, `med=`, or `sigma=`
+  gave a plain bootstrap**, not a null distribution; it stops, as do
+  `null="independence"` with one variable and `p=` with no `success=`.
+- **`prop_test(p=50)` gave `NaN`** and **`get_regression_table(conf_level=95)`
+  gave `NaN` interval ends**; both stop with a hint to write a proportion.
+- **`generate(reps=0)` gave an empty result**; `reps` must be a whole
+  number, 1 or more. `generate(type="permute")` with no `hypothesize()` warns,
+  as in R.
+
+*How found:* an audit called every public function with the mistakes a
+newcomer makes. Of 87 cases, 18 raised a raw polars, numpy, patsy, or plotly
+error and 23 gave no message; now none raise a raw error, and the 8 without an
+error are right answers (a pandas frame, a column name as a string) or carry a
+warning.
 
 ### Added
 
@@ -18,7 +54,23 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
   with a text column). Same arguments, and the same unfitted model back, so
   `.fit()` and the `get_regression_*()` helpers work as before. Not in R
   `moderndive` (R's `lm()` takes a data frame directly).
-- **Novice checks in those helpers**, in the R `infer` style (a summary and
+- **Novice checks across the package**, in the R `infer` style (a summary and
+  `→` hints), on top of the changes above: a "Did you mean" for a misspelled
+  column, statistic, interval type, direction, engine, `success` value, or
+  dataset (a name that starts with what was typed, or a close spelling); the
+  missing pipeline step when `get_confidence_interval()`, `get_p_value()`, or
+  `visualize()` gets the output of `specify()`, `hypothesize()`, `generate()`,
+  or one observed statistic; a `LazyFrame`, `Series`, or wrong object as
+  `data` in `specify()`, the test wrappers, `tidy_summary()`,
+  `count_missing()`, `rep_slice_sample()`, and the model plots; the levels of
+  the variable when `order=` names one that is not there; the value that the
+  model did not see when `get_regression_points(newdata=)` fails; a hint to
+  add `.fit()` to an unfitted model; a percentage where a proportion belongs
+  (`level=95`, `p=50`, `prop=50`); a note when a plot groups by a numeric
+  column of many values; `columns="score"` as one column, not five letters.
+  `tests/test_novice_messages.py` holds a test for each one; 12 deliberate
+  breaks of the checks were each caught by the suite.
+- **Novice checks in the formula helpers**, in the R `infer` style (a summary and
   `→` hints): a formula with no `~` (or `=` in its place), a misspelled column
   ("Did you mean ...?", and `Q()` for names with spaces), a text outcome in
   `ols()`, a text or non-0/1 outcome in `logit()` and a binomial `glm()`, a

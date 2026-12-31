@@ -264,7 +264,8 @@ def test_assume_one_sample_t_accepts_n_minus_1_silently():
 def _two_with_null():
     # Group a: 5 values; group b: 7 values plus one row with a missing response.
     df = pl.DataFrame({"y": [*A, *B, None], "g": ["a"] * 5 + ["b"] * 8})
-    return md.specify(df, formula="y ~ g")
+    with pytest.warns(UserWarning, match="^Removed 1 rows containing missing values"):
+        return md.specify(df, formula="y ~ g")
 
 
 @pytest.mark.parametrize("df", [7, 10, 4])

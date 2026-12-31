@@ -3,7 +3,16 @@
 <!--
 Conventions: group entries under ### Added / ### Changed / ### Fixed.
 ANY behavior change that could alter existing users' results is a BREAKING change
-and MUST go in a dedicated, top-of-version "### ⚠️ Breaking changes
+and MUST go in a dedicated, top-of-version "### ⚠️ Breaking changes" section that
+states (a) exactly what changed, (b) how to restore the previous behavior, and
+(c) why. Breaking changes require a minor/major version bump, never a patch.
+-->
+
+## Unreleased
+
+## 0.7.0 (2026-12-31)
+
+### ⚠️ Breaking changes
 
 Calls that gave a right answer and now stop or change type:
 

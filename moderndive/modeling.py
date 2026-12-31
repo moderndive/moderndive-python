@@ -9,6 +9,8 @@ models are supported. Inputs may be polars or pandas frames; outputs are polars.
 - :func:`get_regression_points` ~ ``broom::augment`` (fitted values + residuals)
 - :func:`get_regression_summaries` ~ ``broom::glance``
 - :func:`tidy_summary`          ~ per-variable summary statistics
+- :func:`ols`, :func:`logit`, :func:`glm` ~ ``smf.ols`` / ``smf.logit`` /
+  ``smf.glm`` that also take a polars frame
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import re
 import numpy as np
 import polars as pl
 
-from ._messaging import helpful_error
+from ._messaging import helpful_error, inform
 
 __all__ = [
     "get_regression_table",
@@ -26,6 +28,9 @@ __all__ = [
     "get_regression_summaries",
     "tidy_summary",
     "count_missing",
+    "ols",
+    "logit",
+    "glm",
 ]
 
 
@@ -33,6 +38,305 @@ def _to_pandas(data):
     if isinstance(data, pl.DataFrame):
         return data.to_pandas()
     return data
+
+
+_FORMULA_EXAMPLE = {
+    "ols": 'md.ols("score ~ age", data=evals)',
+    "logit": 'md.logit("is_male ~ score", data=evals)',
+    "glm": 'md.glm("is_male ~ score", data=evals, family=sm.families.Binomial())',
+}
+
+
+def _formula_names(formula: str) -> list[str]:
+    """The column names that a formula reads, in order, without duplicates.
+
+    Names in ``Q("...")`` are kept as written. Function and module names (a
+    name followed by ``(`` or ``.``, or after a ``.``) and quoted text are
+    skipped, so ``np.log10(x) + C(g, Treatment("a"))`` gives ``["x", "g"]``.
+    """
+    names = re.findall(r"""Q\(\s*["']([^"']+)["']\s*\)""", formula)
+    rest = re.sub(r"""Q\(\s*["'][^"']+["']\s*\)""", " ", formula)
+    rest = re.sub(r"""(["'])(?:(?!\1).)*\1""", " ", rest)
+    names += re.findall(r"(?<![\w.])([A-Za-z_]\w*)(?!\w)(?!\s*[(.])", rest)
+    out = []
+    for n in names:
+        if n not in out:
+            out.append(n)
+    return out
+
+
+def _as_polars(data, fn_name: str) -> pl.DataFrame:
+    """The data as a polars frame for checking, with a clear error for other inputs."""
+    if isinstance(data, pl.DataFrame):
+        return data
+    if isinstance(data, pl.LazyFrame):
+        raise TypeError(
+            helpful_error(
+                f"{fn_name}() needs a data frame, and `data` is a polars LazyFrame (a plan, not data yet).",
+                "Call `.collect()` on it first: data=lazy_frame.collect().",
+            )
+        )
+    try:
+        import pandas as pd
+
+        if isinstance(data, pd.DataFrame):
+            return pl.from_pandas(data)
+    except ImportError:  # pragma: no cover - pandas comes with statsmodels
+        pass
+    kind = type(data).__name__
+    hint = (
+        "`data=` takes the whole table, not one column: pass the data frame itself."
+        if "Series" in kind
+        else "Pass a polars or pandas data frame, for example data=evals."
+    )
+    raise TypeError(
+        helpful_error(f"{fn_name}() needs a data frame for `data`, not a {kind}.", hint)
+    )
+
+
+def _check_formula_call(fn_name: str, formula, data, family, quiet: bool) -> None:
+    """Catch the mistakes that a newcomer makes, before statsmodels does, and
+    say how to fix each one (the R ``infer`` style: a summary and hints)."""
+    example = _FORMULA_EXAMPLE[fn_name]
+    if not isinstance(formula, str):
+        raise TypeError(
+            helpful_error(
+                f'{fn_name}() needs a formula string such as "y ~ x" as its first argument.',
+                f'Write {fn_name}("outcome ~ explanatory", data=df), for example {example}.',
+            )
+        )
+    if formula.count("~") != 1:
+        bullets = [
+            'Put the outcome on the left of `~` and the explanatory variables on the right: "score ~ age + gender".'
+        ]
+        if "~" not in formula and "=" in formula:
+            bullets.insert(
+                0, "Use `~` (tilde), not `=`, between the outcome and the explanatory variables."
+            )
+        what = "has no `~`" if "~" not in formula else "has more than one `~`"
+        raise ValueError(helpful_error(f"The formula {formula!r} {what}.", *bullets))
+    df = _as_polars(data, fn_name)
+    if df.height == 0:
+        raise ValueError(
+            helpful_error(
+                f"{fn_name}() got a data frame with no rows, so there is nothing to fit.",
+                "Check the step that made it, for example a filter that kept no rows.",
+            )
+        )
+    lhs, rhs = (side.strip() for side in formula.split("~"))
+    names = _formula_names(formula)
+    missing = [n for n in names if n not in df.columns]
+    if missing:
+        import difflib
+
+        bullets = []
+        for n in missing:
+            close = difflib.get_close_matches(n, df.columns, n=1, cutoff=0.6)
+            if close:
+                bullets.append(f"Did you mean `{close[0]}` for `{n}`?")
+        spaced = [c for c in df.columns if not c.isidentifier()]
+        if spaced:
+            bullets.append(
+                f'A column name with a space or a symbol, such as `{spaced[0]}`, goes in Q(): Q("{spaced[0]}").'
+            )
+        cols = ", ".join(df.columns[:15]) + (", ..." if df.width > 15 else "")
+        bullets.append(f"Columns of the data: {cols}.")
+        word = "is not a column" if len(missing) == 1 else "are not columns"
+        raise ValueError(
+            helpful_error(f"{', '.join(f'`{n}`' for n in missing)} {word} of the data.", *bullets)
+        )
+    # Outcome: only when the left side is one plain column.
+    binomial = fn_name == "logit" or (family is not None and type(family).__name__ == "Binomial")
+    if lhs in df.columns:
+        y = df.get_column(lhs).drop_nulls()
+        text = y.dtype in (pl.String, pl.Categorical) or isinstance(y.dtype, pl.Enum)
+        if text and not binomial:
+            values = ", ".join(map(str, y.unique(maintain_order=True).head(3).to_list()))
+            raise ValueError(
+                helpful_error(
+                    f"The outcome `{lhs}` holds text ({values}), and {fn_name}() needs numbers on the left of `~`.",
+                    f"For an outcome with two values, use md.logit() on a 0/1 column: "
+                    f'(pl.col("{lhs}") == "{y[0]}").cast(pl.Int64).',
+                    "Or put the text column on the right of `~`, as an explanatory variable.",
+                )
+            )
+        if binomial:
+            if text:
+                first = y[0]
+                raise ValueError(
+                    helpful_error(
+                        f"The outcome `{lhs}` holds text, and {fn_name}() needs an outcome of 0 and 1.",
+                        f'Make a 0/1 column first: is_{first}=(pl.col("{lhs}") == "{first}").cast(pl.Int64),'
+                        f" then use is_{first} on the left of `~`.",
+                    )
+                )
+            if y.dtype != pl.Boolean:
+                bad = y.filter(~y.is_in([0, 1])).unique().sort()
+                if bad.len():
+                    shown = ", ".join(map(str, bad.head(5).to_list()))
+                    raise ValueError(
+                        helpful_error(
+                            f"The outcome `{lhs}` has values other than 0 and 1 ({shown}), and {fn_name}() needs 0 and 1.",
+                            f'Make a 0/1 column that says which outcome counts, for example (pl.col("{lhs}") >= 4).cast(pl.Int64).',
+                            "For an outcome of numbers, use md.ols() instead.",
+                        )
+                    )
+    # Explanatory variables that statsmodels takes without a word but cannot use.
+    for n in names:
+        if n == lhs or n not in df.columns:
+            continue
+        col = df.get_column(n)
+        if col.dtype in (pl.Date, pl.Datetime) or isinstance(col.dtype, pl.Datetime):
+            raise ValueError(
+                helpful_error(
+                    f"`{n}` is a date, and a formula cannot use a date as it is.",
+                    f'Make a number from it first, such as the year: pl.col("{n}").dt.year(), '
+                    f'or the days since the first date: (pl.col("{n}") - pl.col("{n}").min()).dt.total_days().',
+                )
+            )
+        text = col.dtype in (pl.String, pl.Categorical) or isinstance(col.dtype, pl.Enum)
+        if text and col.drop_nulls().n_unique() == 1:
+            raise ValueError(
+                helpful_error(
+                    f"The text column `{n}` has only one value ({col.drop_nulls()[0]!r}), so it cannot explain any difference.",
+                    "Check an earlier filter: it may have kept only one group.",
+                    f"Or leave `{n}` out of the formula.",
+                )
+            )
+    # Missing values: statsmodels drops these rows without a word.
+    used = [n for n in names if n in df.columns]
+    if used:
+        has_null = df.select(pl.any_horizontal(pl.col(used).is_null())).to_series()
+        dropped = int(has_null.sum())
+        if dropped == df.height:
+            raise ValueError(
+                helpful_error(
+                    f"Every row has a missing value in at least one of {', '.join(used)}, so no row is left to fit.",
+                    "Count them with md.count_missing(data), and leave out a column that is mostly missing.",
+                )
+            )
+        if dropped and not quiet:
+            per = [f"{c} ({k})" for c in used if (k := df.get_column(c).null_count())]
+            inform(
+                f"{fn_name}() leaves out {dropped} of {df.height} rows, because they have a missing value in: {', '.join(per)}.",
+                "statsmodels drops these rows without a word; say so in your report.",
+                "Pass quiet=True to hide this note.",
+            )
+    # The family of a glm.
+    if fn_name == "glm" and family is not None:
+        import statsmodels.api as sm
+
+        if isinstance(family, str):
+            name = family.capitalize()
+            raise TypeError(
+                helpful_error(
+                    f"family={family!r} is text; statsmodels needs a family object.",
+                    f"Write family=sm.families.{name}() after `import statsmodels.api as sm`.",
+                )
+            )
+        if isinstance(family, type):
+            raise TypeError(
+                helpful_error(
+                    f"family={family.__name__} names the family but does not make one.",
+                    f"Add the brackets: family=sm.families.{family.__name__}().",
+                )
+            )
+        if not isinstance(family, sm.families.Family):
+            raise TypeError(
+                helpful_error(
+                    f"family= needs a statsmodels family, not a {type(family).__name__}.",
+                    "For example family=sm.families.Binomial() or sm.families.Poisson().",
+                )
+            )
+
+
+def _formula_model(fn_name: str, formula, data, quiet: bool = False, family=None, **kwargs):
+    """Check the call, then run ``statsmodels.formula.api.<fn_name>`` on pandas."""
+    import statsmodels.formula.api as smf
+
+    _check_formula_call(fn_name, formula, data, family, quiet)
+    if "eval_env" not in kwargs:
+        # Names in the formula, such as a function the user wrote, are looked up
+        # where the user called md.ols() (two frames up), not in moderndive.
+        from patsy import EvalEnvironment
+
+        kwargs["eval_env"] = EvalEnvironment.capture(2)
+    if fn_name == "glm":
+        kwargs["family"] = family
+    frame = _as_polars(data, fn_name)
+    lhs = formula.split("~")[0].strip()
+    if lhs in frame.columns and frame.schema[lhs] == pl.Boolean:
+        # statsmodels refuses True/False as an outcome; R's glm() takes it.
+        frame = frame.with_columns(pl.col(lhs).cast(pl.Int64))
+    try:
+        return getattr(smf, fn_name)(formula, data=frame.to_pandas(), **kwargs)
+    except Exception as err:  # what the checks above did not foresee
+        raise ValueError(
+            helpful_error(
+                f"statsmodels could not set up {fn_name}() with the formula {formula!r}.",
+                f"Its message: {str(err).splitlines()[0]}",
+                f"A formula that works: {_FORMULA_EXAMPLE[fn_name]}.",
+            )
+        ) from None  # patsy's first line is in the message; on Python 3.14 printing
+        # the chained NameError can itself fail (its "Did you mean" lookup reads
+        # patsy's namespace and raises KeyError).
+
+
+def ols(formula: str, data, quiet: bool = False, **kwargs):
+    """Linear regression by least squares: ``smf.ols`` that also takes polars.
+
+    The same as ``statsmodels.formula.api.ols(formula, data=...)``, except that
+    ``data`` may be a polars data frame: it is converted to pandas first. A
+    polars frame with a text column (a categorical explanatory variable) stops
+    ``smf.ols`` with an error, so this saves the ``.to_pandas()`` step.
+
+    Returns the unfitted statsmodels model, as ``smf.ols`` does; call
+    ``.fit()`` on it. Every other keyword goes to ``smf.ols`` unchanged.
+
+    Before it calls statsmodels, it checks the call and explains each common
+    mistake with a hint, as the R ``infer`` package does: a formula with no
+    ``~``, a misspelled column (with "Did you mean ...?"), a text outcome, a
+    date or a one-value text column on the right, a LazyFrame or a single
+    column as ``data``. It also says how many rows statsmodels leaves out for
+    missing values, which statsmodels does without a word; ``quiet=True``
+    hides that note.
+
+    Examples
+    --------
+    >>> import moderndive as md
+    >>> evals = md.load_evals()
+    >>> model = md.ols("score ~ age + gender", data=evals).fit()
+    >>> md.get_regression_table(model)["term"].to_list()
+    ['intercept', 'age', 'gender-male']
+    """
+    return _formula_model("ols", formula, data, quiet=quiet, **kwargs)
+
+
+def logit(formula: str, data, quiet: bool = False, **kwargs):
+    """Logistic regression: ``smf.logit`` that also takes polars.
+
+    The same as ``statsmodels.formula.api.logit(formula, data=...)``, except
+    that ``data`` may be a polars data frame. The outcome must be 0 and 1 (or
+    ``False`` and ``True``, which become 0 and 1). Returns the unfitted
+    model; call ``.fit()``.
+    It checks the call as :func:`ols` does, and also that the outcome is 0
+    and 1, with a hint to make such a column from text.
+    """
+    return _formula_model("logit", formula, data, quiet=quiet, **kwargs)
+
+
+def glm(formula: str, data, family=None, quiet: bool = False, **kwargs):
+    """A generalized linear model: ``smf.glm`` that also takes polars.
+
+    The same as ``statsmodels.formula.api.glm(formula, data=..., family=...)``,
+    except that ``data`` may be a polars data frame. ``family`` is a
+    ``statsmodels.api.families`` object, for example
+    ``sm.families.Binomial()``; ``None`` gives the Gaussian family, as in
+    statsmodels. Returns the unfitted model; call ``.fit()``. It checks the
+    call as :func:`ols` does, and also ``family``: text such as
+    ``"binomial"``, or ``sm.families.Binomial`` without brackets, gets a hint.
+    """
+    return _formula_model("glm", formula, data, quiet=quiet, family=family, **kwargs)
 
 
 def _check_model(model) -> None:

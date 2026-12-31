@@ -10,6 +10,32 @@ states (a) exactly what changed, (b) how to restore the previous behavior, and
 
 ## Unreleased
 
+### Added
+
+- **`md.ols()`, `md.logit()`, `md.glm()`**: `statsmodels`' formula functions
+  that also take a `polars` table (`smf.ols()` raises
+  `TypeError: Cannot interpret 'String' as a data type` for a `polars` table
+  with a text column). Same arguments, and the same unfitted model back, so
+  `.fit()` and the `get_regression_*()` helpers work as before. Not in R
+  `moderndive` (R's `lm()` takes a data frame directly).
+- **Novice checks in those helpers**, in the R `infer` style (a summary and
+  `→` hints): a formula with no `~` (or `=` in its place), a misspelled column
+  ("Did you mean ...?", and `Q()` for names with spaces), a text outcome in
+  `ols()`, a text or non-0/1 outcome in `logit()` and a binomial `glm()`, a
+  date or a one-value text column as an explanatory variable (statsmodels
+  takes both without a word), a `LazyFrame`, a `Series`, or an empty table as
+  `data`, and `family=` given as text or without brackets. A note says how
+  many rows statsmodels leaves out for missing values (`quiet=True` hides
+  it). Errors that statsmodels or patsy still raise are restated with the
+  formula and a working example. A `True`/`False` outcome becomes 0 and 1.
+  Functions in a formula are looked up where the user called the helper.
+
+### Fixed
+
+- **README quick start**: the permutation p-value now reads 0.07, what 0.6.0
+  gives; the README of the 0.6.0 release still showed 0.075, from before the
+  permutation started shuffling the response.
+
 ## 0.6.0 (2026-12-30)
 
 ### ⚠️ Breaking changes

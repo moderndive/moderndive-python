@@ -27,7 +27,7 @@ pip install git+https://github.com/moderndive/moderndive-python
 - **Bayesian posteriors** (not in R): `posterior_grid()` for any posterior on a grid of candidate values, `beta_posterior()` and `normal_posterior()` for exact ones, and `generate(type="bayesian bootstrap")` in the infer grammar. Each gives a credible interval and the probability of a claim.
 - **Dual-engine plots**: `visualize` / `shade_p_value` / `shade_confidence_interval` (and every plot helper) take `engine="plotly"` (default, interactive) or `engine="plotnine"` — same code, your choice of output.
 - **Theory-based wrapper tests**: `t_test`, `prop_test`, `chisq_test`, `t_stat`, `chisq_stat`, plus the `moderndive.theory` module.
-- **Regression & summary helpers** mirroring R `moderndive`: `get_regression_table`, `get_regression_points`, `get_regression_summaries`, `get_correlation`, `pop_sd`, `tidy_summary`, `count_missing` (built on `statsmodels` where relevant, returning `polars` frames), plus the model plots `gg_parallel_slopes` / `geom_parallel_slopes` and `gg_categorical_model` / `geom_categorical_model`, and `pairplot` (the `GGally::ggpairs` analog).
+- **Regression & summary helpers** mirroring R `moderndive`: `get_regression_table`, `get_regression_points`, `get_regression_summaries`, `get_correlation`, `pop_sd`, `tidy_summary`, `count_missing`, and `ols` / `logit` / `glm`, which fit from a `polars` table and explain novice mistakes (built on `statsmodels` where relevant, returning `polars` frames), plus the model plots `gg_parallel_slopes` / `geom_parallel_slopes` and `gg_categorical_model` / `geom_categorical_model`, and `pairplot` (the `GGally::ggpairs` analog).
 - **Sampling**: `rep_slice_sample` / `rep_sample_n` for sampling-distribution activities.
 - **58 datasets**: `load_*()` loaders returning `polars` DataFrames (the `moderndive`/`infer`, `nycflights23`, `gapminder`, ISLR2, and FiveThirtyEight datasets used in the book).
 
@@ -70,7 +70,7 @@ print(get_p_value(null, obs_stat=obs, direction="right"))
     │ ---     │
     │ f64     │
     ╞═════════╡
-    │ 0.075   │
+    │ 0.07    │
     └─────────┘
 
 ``` python

@@ -67,7 +67,8 @@ pip install git+https://github.com/moderndive/moderndive-python
   `t_stat`, `chisq_stat`, plus the `moderndive.theory` module.
 - **Regression & summary helpers** mirroring R `moderndive`: `get_regression_table`,
   `get_regression_points`, `get_regression_summaries`, `get_correlation`,
-  `pop_sd`, `tidy_summary`, `count_missing` (built on `statsmodels` where
+  `pop_sd`, `tidy_summary`, `count_missing`, and `ols` / `logit` / `glm`,
+  which fit from a `polars` table and explain novice mistakes (built on `statsmodels` where
   relevant, returning `polars` frames), plus the model plots
   `gg_parallel_slopes` / `geom_parallel_slopes` and
   `gg_categorical_model` / `geom_categorical_model`, and `pairplot`

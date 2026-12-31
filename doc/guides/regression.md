@@ -36,6 +36,42 @@ houses = md.load_saratoga_houses()
 model = smf.ols("price ~ living_area + bedrooms", data=houses.to_pandas()).fit()
 ```
 
+## Fit from a polars table: `md.ols()`, `md.logit()`, `md.glm()`
+
+`smf.ols()` stops on a polars table with a text column, so the code above
+converts with `.to_pandas()`. `md.ols()`, `md.logit()`, and `md.glm()` are the
+same functions, with the same arguments and the same unfitted model back, but
+they take a polars table as it is:
+
+```{code-cell} python
+evals = md.load_evals()
+model_gender = md.ols("score ~ age + gender", data=evals).fit()
+get_regression_table(model_gender)
+```
+
+They also check the call first and explain a mistake in plain words, with a
+hint, where statsmodels gives a cryptic message or none:
+
+```{code-cell} python
+try:
+    md.ols("score ~ agee + gender", data=evals)   # a typo
+except ValueError as e:
+    print(e)
+```
+
+```{code-cell} python
+try:
+    md.logit("gender ~ age", data=evals)   # a text outcome
+except ValueError as e:
+    print(e)
+```
+
+statsmodels leaves out rows with a missing value without a word; the helpers
+say how many (pass `quiet=True` to hide the note). They also stop on a date
+or a one-value text column on the right of `~`, a `LazyFrame` or a single
+column as `data`, and a `family=` given as text. A `True`/`False` outcome of
+`md.logit()` becomes 0 and 1.
+
 ## Coefficient table (with confidence intervals)
 
 ```{code-cell} python

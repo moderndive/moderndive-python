@@ -66,6 +66,9 @@ Not in R. A Bayesian bootstrap is `generate(type="bayesian bootstrap")`.
 .. autofunction:: moderndive.pop_sd
 .. autofunction:: moderndive.tidy_summary
 .. autofunction:: moderndive.count_missing
+.. autofunction:: moderndive.ols
+.. autofunction:: moderndive.logit
+.. autofunction:: moderndive.glm
 ```
 
 ## Sampling and plots

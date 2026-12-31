@@ -50,7 +50,7 @@ methods on the pipeline where applicable:
 | --- | --- | --- |
 | `x %>% f(...)` / `x \|> f(...)` | `x.f(...)` (method chaining) | no pipe operator in Python |
 | ggplot2 `geom_*` layers | plotly by default; `engine="plotnine"` for ggplot-style | dual-engine plotting |
-| `lm(y ~ x, data)` object | a fitted **statsmodels** model: `smf.ols("y ~ x", data=df.to_pandas()).fit()` | regression backend |
+| `lm(y ~ x, data)` object | a fitted **statsmodels** model: `smf.ols("y ~ x", data=df.to_pandas()).fit()`, or `md.ols("y ~ x", data=df).fit()` with a polars table | regression backend |
 | `get_correlation(df, y ~ x)` | `get_correlation(df, "y ~ x")` *or* `get_correlation(df, x="x", y="y")` | formula passed as a string |
 | `df \|> group_by(g) \|> get_correlation(y ~ x)` | `get_correlation(df.group_by("g"), "y ~ x")` | polars or pandas grouping |
 | factor columns | polars `Enum` columns with R's level order | same baselines and group order |

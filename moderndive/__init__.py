@@ -52,6 +52,9 @@ from .modeling import (
     get_regression_points,
     get_regression_summaries,
     get_regression_table,
+    glm,
+    logit,
+    ols,
     tidy_summary,
 )
 from .plots import (
@@ -93,6 +96,9 @@ __all__ = [
     "pop_sd",
     "tidy_summary",
     "count_missing",
+    "ols",
+    "logit",
+    "glm",
     "pairplot",
     "gg_parallel_slopes",
     "geom_parallel_slopes",
